@@ -6,7 +6,10 @@ use crate::editor::Editor;
 use crate::project::{FormatError, PageRef, Project, Store, now_ms};
 use crate::render::gpu::Headless;
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+#[cfg(target_arch = "wasm32")]
+use web_time::{Duration, Instant};
 
 /// Save this long after the first unsaved change (bounded latency, even while editing).
 pub const AUTOSAVE_DELAY: Duration = Duration::from_millis(1000);

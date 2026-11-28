@@ -730,6 +730,15 @@ pub struct Headless {
 }
 
 impl Headless {
+    // sketch-rs: pollster::block_on can't run on wasm32 (no blocking there). Headless
+    // rendering (screenshots, PNG export, thumbnails) needs an async-aware caller on
+    // web instead; not implemented yet, so this errors there for now.
+    #[cfg(target_arch = "wasm32")]
+    pub fn new() -> Result<Headless, String> {
+        Err("headless GPU rendering isn't available on web yet".into())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Result<Headless, String> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());

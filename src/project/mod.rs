@@ -59,6 +59,7 @@ pub struct Project {
 
 /// Move the projects folder from `old` to `new` unless `new` already exists. If the move fails,
 /// keep using `old` so the projects don't disappear from the home screen.
+#[cfg(not(target_arch = "wasm32"))]
 fn adopt_old_root(old: PathBuf, new: PathBuf) -> PathBuf {
     if new.exists() || !old.is_dir() {
         return new;
@@ -90,6 +91,7 @@ pub fn folder_name(name: &str) -> String {
 impl Store {
     /// `$SKETCH_RS_HOME` (or `$PAPER_RS_HOME`), else `~/Documents/sketch-rs`. A
     /// `~/Documents/paper-rs` folder from before the rename is moved there the first time.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn default_root() -> PathBuf {
         if let Some(p) = crate::env_var("HOME") {
             return PathBuf::from(p);
@@ -98,6 +100,14 @@ impl Store {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         adopt_old_root(docs.join("paper-rs"), docs.join("sketch-rs"))
+    }
+
+    // sketch-rs: there's no local filesystem on the web target, so this has no
+    // meaning there yet — a web port needs a server-backed or browser-storage
+    // project store instead of this path-based one.
+    #[cfg(target_arch = "wasm32")]
+    pub fn default_root() -> PathBuf {
+        PathBuf::from("/sketch-rs")
     }
 
     pub fn open(root: impl Into<PathBuf>) -> std::io::Result<Store> {

@@ -12,10 +12,17 @@ use crate::ui::home::HomeAction;
 use crate::ui::{self, UiState};
 use std::path::PathBuf;
 use std::sync::Arc;
+// std::time::Instant isn't available on wasm32; web-time is winit's own drop-in
+// replacement for it there (used internally for ControlFlow::WaitUntil's Instant too).
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
+#[cfg(target_arch = "wasm32")]
+use web_time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event_loop::EventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key as WKey, NamedKey};
 use winit::window::{Window, WindowId};
 
@@ -45,6 +52,7 @@ pub struct App {
     #[cfg(target_os = "macos")]
     menu: Option<crate::macos::NativeMenu>,
     /// Tool calls from the MCP server, and the server itself (stops when dropped).
+    #[cfg(not(target_arch = "wasm32"))]
     mcp: Option<(
         std::sync::mpsc::Receiver<crate::mcp::Call>,
         crate::mcp::server::Running,
@@ -57,6 +65,7 @@ pub enum UserEvent {
     #[cfg(target_os = "macos")]
     Menu(muda::MenuId),
     /// MCP tool calls are waiting in `App::mcp`.
+    #[cfg(not(target_arch = "wasm32"))]
     Mcp,
 }
 
@@ -89,11 +98,15 @@ impl App {
             next_repaint: None,
             #[cfg(target_os = "macos")]
             menu: None,
+            #[cfg(not(target_arch = "wasm32"))]
             mcp: None,
         };
         app.st.library.library = library;
-        app.ed.clipboard_io = crate::io::clipboard::System::new()
-            .map(|c| Box::new(c) as Box<dyn crate::io::clipboard::Provider>);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.ed.clipboard_io = crate::io::clipboard::System::new()
+                .map(|c| Box::new(c) as Box<dyn crate::io::clipboard::Provider>);
+        }
         match start {
             Start::Home => app.show_home(),
             Start::Project(dir) => {
@@ -122,6 +135,7 @@ impl App {
     }
 
     /// Before leaving a scratch (project-less) document. Projects autosave, so they never ask.
+    #[cfg(not(target_arch = "wasm32"))]
     fn confirm_discard(&mut self) -> bool {
         if self.session.project.is_some() || self.st.home.is_some() || !self.ed.is_dirty() {
             return true;
@@ -138,17 +152,44 @@ impl App {
         }
     }
 
+    // sketch-rs: `window.confirm()` only gives OK/Cancel, not Yes/No/Cancel, so Cancel
+    // discards here instead of leaving the document open as it does natively.
+    #[cfg(target_arch = "wasm32")]
+    fn confirm_discard(&mut self) -> bool {
+        if self.session.project.is_some() || self.st.home.is_some() || !self.ed.is_dirty() {
+            return true;
+        }
+        let msg = format!(
+            "Save changes to \"{}\" first? Cancel discards them.",
+            self.ed.doc.name
+        );
+        if web_sys::window()
+            .and_then(|w| w.confirm_with_message(&msg).ok())
+            .unwrap_or(false)
+        {
+            self.save(false)
+        } else {
+            true
+        }
+    }
+
     fn error(&mut self, msg: String) {
         log::error!("{msg}");
         self.ed.status = msg.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("Sketch")
             .set_description(msg)
             .show();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = web_sys::window().map(|w| w.alert_with_message(&msg));
+        }
     }
 
     /// Save a scratch document to a legacy file (only used when no project is open).
+    #[cfg(not(target_arch = "wasm32"))]
     fn save(&mut self, _save_as: bool) -> bool {
         if self.session.project.is_some() {
             return self.save_project(true);
@@ -173,6 +214,17 @@ impl App {
                 false
             }
         }
+    }
+
+    // sketch-rs: there's no synchronous file-save dialog on the web; a web port needs
+    // the File System Access API (async) or a browser download instead of rfd.
+    #[cfg(target_arch = "wasm32")]
+    fn save(&mut self, _save_as: bool) -> bool {
+        if self.session.project.is_some() {
+            return self.save_project(true);
+        }
+        self.ed.status = "Saving to a file isn't available on web yet".into();
+        false
     }
 
     /// A GPU handle for offscreen work (thumbnails, PNG export) on the window's device.
@@ -270,6 +322,7 @@ impl App {
     }
 
     /// Import a file into a new project and open it.
+    #[cfg(not(target_arch = "wasm32"))]
     fn import_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new()
             .add_filter(
@@ -287,6 +340,13 @@ impl App {
             return;
         };
         self.import_file(&p);
+    }
+
+    // sketch-rs: there's no synchronous open-file dialog on the web; a web port needs
+    // an async <input type=file> / File System Access API picker instead of rfd.
+    #[cfg(target_arch = "wasm32")]
+    fn import_dialog(&mut self) {
+        self.ed.status = "Importing a file isn't available on web yet".into();
     }
 
     fn import_file(&mut self, p: &std::path::Path) {
@@ -377,7 +437,9 @@ impl App {
             self.ed.status = "Nothing to export".into();
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         let ext = spec.format.ext();
+        #[cfg(not(target_arch = "wasm32"))]
         let out = if spec.single_file(items.len()) {
             let base = if items.len() == 1 {
                 items[0].name.clone()
@@ -398,7 +460,17 @@ impl App {
                 ))
                 .pick_folder()
         };
-        let Some(out) = out else { return };
+        // sketch-rs: there's no synchronous save/folder-picker dialog on the web; a web
+        // port needs a browser download or the File System Access API instead of rfd.
+        #[cfg(target_arch = "wasm32")]
+        let out: Option<std::path::PathBuf> = None;
+        let Some(out) = out else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                self.ed.status = "Exporting to a file isn't available on web yet".into();
+            }
+            return;
+        };
         let gpu = self.offscreen();
         match export::write(&spec, &items, &out, gpu.as_ref()) {
             Ok(files) => {
@@ -517,10 +589,18 @@ impl App {
             match req {
                 AppRequest::Home => self.go_home(),
                 AppRequest::ImageFill(ids, i) => {
-                    let Some(p) = rfd::FileDialog::new()
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let picked = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-                        .pick_file()
-                    else {
+                        .pick_file();
+                    // sketch-rs: no synchronous open-file dialog on the web; see import_dialog.
+                    #[cfg(target_arch = "wasm32")]
+                    let picked: Option<std::path::PathBuf> = None;
+                    let Some(p) = picked else {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            self.ed.status = "Picking an image isn't available on web yet".into();
+                        }
                         continue;
                     };
                     match std::fs::read(&p)
@@ -544,10 +624,17 @@ impl App {
                     }
                 }
                 AppRequest::PlaceImage => {
-                    let Some(p) = rfd::FileDialog::new()
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let picked = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
-                        .pick_file()
-                    else {
+                        .pick_file();
+                    #[cfg(target_arch = "wasm32")]
+                    let picked: Option<std::path::PathBuf> = None;
+                    let Some(p) = picked else {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            self.ed.status = "Picking an image isn't available on web yet".into();
+                        }
                         continue;
                     };
                     let at = self.ed.camera.screen_to_world(self.ed.viewport * 0.5);
@@ -556,7 +643,8 @@ impl App {
                 AppRequest::New => self.new_project(),
                 AppRequest::Open => {
                     if self.session.project.is_some() {
-                        if let Some(p) = rfd::FileDialog::new()
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let picked = rfd::FileDialog::new()
                             .add_filter(
                                 "Supported files",
                                 &[
@@ -573,9 +661,16 @@ impl App {
                                     file::OLD_EXTENSION,
                                 ],
                             )
-                            .pick_file()
-                        {
+                            .pick_file();
+                        #[cfg(target_arch = "wasm32")]
+                        let picked: Option<std::path::PathBuf> = None;
+                        if let Some(p) = picked {
                             self.import_into_page(&p, None);
+                        } else {
+                            #[cfg(target_arch = "wasm32")]
+                            {
+                                self.ed.status = "Opening a file isn't available on web yet".into();
+                            }
                         }
                     } else {
                         self.import_dialog();
@@ -798,6 +893,7 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_ext(p: PathBuf, ext: &str) -> PathBuf {
     if p.extension().is_some_and(|e| e == ext) {
         p
@@ -828,6 +924,17 @@ fn map_key(k: &WKey) -> Option<Key> {
 }
 
 impl ApplicationHandler<UserEvent> for App {
+    // sketch-rs: web needs the window -> instance -> surface -> async-adapter ->
+    // async-device sequence restructured like the wasm feasibility spike did (deferred
+    // via wasm_bindgen_futures, promoted into `self.gfx` on a later redraw) instead of
+    // this function's blocking pollster::block_on calls, which don't compile for wasm32.
+    // Tracked as the next phase of the web port; not implemented yet.
+    #[cfg(target_arch = "wasm32")]
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        log::warn!("web rendering bootstrap not implemented yet");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -1203,6 +1310,7 @@ impl ApplicationHandler<UserEvent> for App {
                     self.menu_command(_event_loop, cmd);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
             UserEvent::Mcp => self.run_mcp_calls(),
         }
     }
@@ -1250,6 +1358,7 @@ impl ApplicationHandler<UserEvent> for App {
 }
 
 /// A non-opaque mode when the window shows vibrancy through transparent pixels.
+#[cfg(not(target_arch = "wasm32"))]
 fn pick_alpha_mode(
     modes: &[wgpu::CompositeAlphaMode],
     translucent: bool,
@@ -1322,6 +1431,7 @@ fn physical_char(c: winit::keyboard::KeyCode) -> Option<char> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl App {
     /// Run the MCP tool calls that arrived since the last wake-up, then repaint.
     fn run_mcp_calls(&mut self) {
@@ -1347,6 +1457,7 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl crate::mcp::exec::Host for App {
     fn editor(&mut self) -> &mut Editor {
         &mut self.ed
@@ -1394,6 +1505,7 @@ impl crate::mcp::exec::Host for App {
 }
 
 /// Start the MCP server unless `SKETCH_RS_MCP=0`. Calls wake the event loop through `proxy`.
+#[cfg(not(target_arch = "wasm32"))]
 fn start_mcp(
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
 ) -> Option<(
@@ -1420,6 +1532,10 @@ fn start_mcp(
     }
 }
 
+// sketch-rs: this is the native windowed entry (blocking event loop, MCP server, native
+// menu). A web build needs its own non-blocking entry point instead; see the wasm32 web
+// port plan.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(start: Start) -> Result<(), String> {
     let store = Store::open(Store::default_root())
         .map_err(|e| format!("cannot create the projects folder: {e}"))?;

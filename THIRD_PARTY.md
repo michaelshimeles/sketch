@@ -22,6 +22,19 @@ Each ported module starts with a comment naming its source.
 Rust crates are pulled from crates.io under their own licenses (see `Cargo.lock`); notable ones
 are wgpu, winit, egui, lyon, ttf-parser, image, i_overlay (MIT), serde and rfd.
 
+`vendor/egui-winit-0.36.2/` is [egui-winit](https://github.com/emilk/egui) 0.36.2 by Emil
+Ernerfeldt, MIT OR Apache-2.0, vendored unmodified except for
+`src/dropped_file.rs`: upstream doesn't cfg-gate that file for the `wasm32` target, so it
+implements `egui::DroppedFile::bytes()` (the native method) when the trait requires
+`bytes_async()` on `wasm32`, and the crate as published cannot build for web. The patched file
+adds the `wasm32` cfg split and stubs `bytes_async()` to return an error, since drag-and-drop
+file reading isn't implemented for the web target yet. `Cargo.toml`'s `[patch.crates-io]`
+points `egui-winit` at this vendored copy for all targets; drop it once an upstream release
+fixes the cfg gating. Separately, `Cargo.toml` depends on `egui-winit` with
+`default-features = false` for `wasm32` only, because its default `clipboard` feature pulls
+in `arboard` (a native-only crate) for any non-Android target, wasm32 included — another spot
+upstream doesn't yet account for the web target.
+
 The macOS release embeds [Sparkle](https://sparkle-project.org) 2.10.0, unmodified, to install
 updates. Sparkle is MIT-licensed, copyright 2006-2013 Andy Matuschak and others, and bundles code
 under the other licenses in its `LICENSE`. `scripts/release-macos.sh` copies that file into the

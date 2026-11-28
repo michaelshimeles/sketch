@@ -13,6 +13,7 @@ pub mod layout;
 pub mod library;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 pub mod model;
 pub mod project;
