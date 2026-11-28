@@ -23,6 +23,8 @@ pub mod text;
 pub mod theme;
 pub mod ui;
 pub mod vector;
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 /// `$SKETCH_RS_<name>`, else `$PAPER_RS_<name>`, its name before the rename from paper-rs.
 pub fn env_var(name: &str) -> Option<std::ffi::OsString> {

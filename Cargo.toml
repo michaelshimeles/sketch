@@ -9,6 +9,9 @@ license = "MIT OR Apache-2.0"
 [lib]
 name = "sketch_rs"
 path = "src/lib.rs"
+# cdylib is needed for the wasm32 web build (wasm-bindgen loads it from there); rlib
+# keeps the native bins and tests linking the library as before.
+crate-type = ["cdylib", "rlib"]
 
 [[bin]]
 name = "sketch-rs"

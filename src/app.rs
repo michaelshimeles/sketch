@@ -37,6 +37,77 @@ struct Gfx {
     adapter_info: wgpu::AdapterInfo,
 }
 
+// sketch-rs: on web the adapter/device request is async (wasm32 can't block on a
+// future the way native's pollster::block_on does), so `resumed` below kicks off a
+// spawned task that builds these pieces and leaves them here once ready; `App`
+// picks them up in `try_promote_wasm_gfx`, called from `window_event` before its
+// early `gfx.is_none()` return, and finishes building `Gfx` the same way native does.
+#[cfg(target_arch = "wasm32")]
+struct WasmGfx {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter_info: wgpu::AdapterInfo,
+    format: wgpu::TextureFormat,
+    size: winit::dpi::PhysicalSize<u32>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WASM_GFX_READY: std::cell::RefCell<Option<WasmGfx>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(target_arch = "wasm32")]
+impl App {
+    /// Finishes building `Gfx` once `resumed`'s spawned task has filled `WASM_GFX_READY`,
+    /// the same way native's `resumed` builds it directly. A no-op once `self.gfx` is set,
+    /// and while the async GPU request is still pending.
+    fn try_promote_wasm_gfx(&mut self) {
+        if self.gfx.is_some() {
+            return;
+        }
+        let Some(g) = WASM_GFX_READY.with(|cell| cell.borrow_mut().take()) else {
+            return;
+        };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: g.format,
+            width: g.size.width,
+            height: g.size.height,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            color_space: Default::default(),
+        };
+        g.surface.configure(&g.device, &config);
+        let painter = Painter::new(&g.device, g.format);
+        let egui = egui_winit::State::new(
+            self.ctx.clone(),
+            egui::ViewportId::ROOT,
+            &g.window,
+            Some(g.window.scale_factor() as f32),
+            g.window.theme(),
+            Some(g.device.limits().max_texture_dimension_2d as usize),
+        );
+        self.gfx = Some(Gfx {
+            config,
+            window: g.window,
+            surface: g.surface,
+            device: g.device,
+            queue: g.queue,
+            painter,
+            egui,
+            adapter_info: g.adapter_info,
+        });
+        log::info!(
+            "wasm gfx ready: {:?}",
+            self.gfx.as_ref().unwrap().adapter_info
+        );
+    }
+}
+
 pub struct App {
     gfx: Option<Gfx>,
     pub ed: Editor,
@@ -924,14 +995,99 @@ fn map_key(k: &WKey) -> Option<Key> {
 }
 
 impl ApplicationHandler<UserEvent> for App {
-    // sketch-rs: web needs the window -> instance -> surface -> async-adapter ->
-    // async-device sequence restructured like the wasm feasibility spike did (deferred
-    // via wasm_bindgen_futures, promoted into `self.gfx` on a later redraw) instead of
-    // this function's blocking pollster::block_on calls, which don't compile for wasm32.
-    // Tracked as the next phase of the web port; not implemented yet.
+    /// Finds `<canvas id="app-canvas">` in the page, creates the window on it, and kicks
+    /// off the async adapter/device request. Picked up by `try_promote_wasm_gfx` once it
+    /// lands in `WASM_GFX_READY`; see that struct's comment.
     #[cfg(target_arch = "wasm32")]
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
-        log::warn!("web rendering bootstrap not implemented yet");
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        use wasm_bindgen::JsCast;
+        use winit::platform::web::WindowAttributesExtWebSys;
+        let Some(canvas) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("app-canvas"))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        else {
+            log::error!("no <canvas id=\"app-canvas\"> found in the page");
+            return;
+        };
+        // The canvas is styled to 100vw/100vh, so its own layout box (client_width /
+        // client_height) is unset until the browser's first layout pass runs, which
+        // hasn't happened yet here; the window's own viewport size is available
+        // immediately and, by that same CSS, is exactly the canvas's intended size.
+        let win = web_sys::window().expect("no window");
+        let dpr = win.device_pixel_ratio();
+        let css_w = win
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(800.0);
+        let css_h = win
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(600.0);
+        let size = winit::dpi::PhysicalSize::new(
+            (css_w * dpr).max(1.0) as u32,
+            (css_h * dpr).max(1.0) as u32,
+        );
+        canvas.set_width(size.width);
+        canvas.set_height(size.height);
+
+        let attrs = Window::default_attributes().with_canvas(Some(canvas));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let _ = window.request_inner_size(size);
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::GL,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("create surface");
+
+        wasm_bindgen_futures::spawn_local(async move {
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                })
+                .await
+                .expect("no compatible GPU adapter");
+            let adapter_info = adapter.get_info();
+            log::info!("adapter: {adapter_info:?}");
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    label: Some("sketch-rs"),
+                    required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                        .using_resolution(adapter.limits()),
+                    ..Default::default()
+                })
+                .await
+                .expect("create device");
+            let caps = surface.get_capabilities(&adapter);
+            let format = caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| !f.is_srgb())
+                .unwrap_or(caps.formats[0]);
+            let w = window.clone();
+            WASM_GFX_READY.with(|cell| {
+                *cell.borrow_mut() = Some(WasmGfx {
+                    window,
+                    surface,
+                    device,
+                    queue,
+                    adapter_info,
+                    format,
+                    size,
+                });
+            });
+            w.request_redraw();
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1030,6 +1186,8 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        #[cfg(target_arch = "wasm32")]
+        self.try_promote_wasm_gfx();
         let Some(g) = self.gfx.as_mut() else { return };
         let resp = g.egui.on_window_event(&g.window, &event);
         if !matches!(event, WindowEvent::RedrawRequested) {
