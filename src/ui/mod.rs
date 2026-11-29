@@ -44,8 +44,6 @@ pub struct UiState {
     pub show_comments: bool,
     pub comments: comments::CommentsUi,
     pub palette: palette::PaletteUi,
-    /// All panels hidden (⌘\\): just the canvas.
-    pub hide_ui: bool,
     pub preview: bool,
     pub light_canvas: bool,
     pub reduced_motion: bool,
@@ -116,8 +114,9 @@ pub(crate) fn finish_rename(ui: &Ui, response: &egui::Response, escape: bool) ->
 
 /// Lay out the chrome and return the remaining canvas rectangle (logical px).
 pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
+    workspace::window_bar(ui, ed, st);
     if let Some(hv) = &mut st.home {
-        home::draw(ui, hv, st.native_chrome, st.translucent_sidebar);
+        home::draw(ui, hv, st.translucent_sidebar);
         return egui::Rect::NOTHING;
     }
     sync_layer_page(ed, st);
@@ -138,10 +137,9 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
                     st.show_library = false;
                     st.show_comments = false;
                     st.workspace.show_layers();
-                    st.hide_ui = false;
                 }
             }
-            UiEvent::ToggleUi => st.hide_ui = !st.hide_ui,
+            UiEvent::ToggleUi => st.workspace.collapsed = !st.workspace.collapsed,
             UiEvent::ToggleHelp => st.show_help = !st.show_help,
             UiEvent::ToggleGrid => st.show_grid_off = !st.show_grid_off,
             UiEvent::ToggleComments => {
@@ -160,12 +158,8 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
         workspace::preview_controls(ui.ctx(), canvas, ed, st);
         return canvas;
     }
-    if st.hide_ui {
-        let canvas = ui.available_rect_before_wrap();
-        palette::draw(ui.ctx(), ed, st, canvas);
-        return canvas;
-    }
     let canvas = workspace::panels(ui, ed, st);
+    workspace::floating(ui.ctx(), ed, st, canvas);
     comments::canvas(ui.ctx(), ed, &mut st.comments, canvas);
     workspace::toolbar(ui.ctx(), ed, st, canvas);
     status(ui.ctx(), ed, canvas);
@@ -223,14 +217,14 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     let query = st.workspace.search.trim().to_lowercase();
     pages::panel(ui, ed, st, compact, &query);
     sync_layer_page(ed, st);
-    ui.add_space(4.0);
+    ui.add_space(theme::SECTION_GAP);
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(
         r.x_range(),
         r.top(),
         egui::Stroke::new(1.0, theme::pal(ui).separator),
     );
-    ui.add_space(6.0);
+    ui.add_space(theme::SECTION_GAP);
     let p = theme::pal(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 8.0 };
@@ -309,7 +303,7 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
         .id_salt("layers-scroll")
         .auto_shrink(false)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
             let roots = ed.doc.root.clone();
             if filter.as_ref().is_some_and(HashSet::is_empty) {
                 ui.label(RichText::new("No matching layers").small().weak());
@@ -341,7 +335,7 @@ fn layer_drag(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     let target = st
         .layer_rows
         .iter()
-        .find(|(_, r, _)| r.y_range().contains(pos.y))
+        .find(|(_, r, _)| r.y_range().expand(theme::ROW_GAP / 2.0).contains(pos.y))
         .copied();
     let drop = target.and_then(|(id, r, _)| {
         if id == dragged || ed.doc.is_ancestor(dragged, id) {
@@ -360,7 +354,7 @@ fn layer_drag(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     st.layer_drag = Some((dragged, drop));
     // Indicator.
     if let (Some(d), Some((_, r, depth))) = (drop, target) {
-        let x0 = r.left() + 4.0 + depth as f32 * 14.0 + 16.0;
+        let x0 = layer_glyph_left(r, depth);
         let stroke = egui::Stroke::new(2.0, theme::accent());
         match d {
             LayerDrop::Above(_) => {
@@ -371,7 +365,7 @@ fn layer_drag(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             }
             LayerDrop::Into(_) => {
                 ui.painter()
-                    .rect_stroke(r, 6.0, stroke, egui::StrokeKind::Inside);
+                    .rect_stroke(r, theme::ROW_RADIUS, stroke, egui::StrokeKind::Inside);
             }
         }
     }
@@ -505,8 +499,12 @@ fn node_icon(ed: &Editor, n: &crate::model::Node) -> Icon {
     }
 }
 
-/// One sidebar row, drawn like an NSOutlineView row: 24pt tall, 6pt radius selection in the
-/// accent colour, subtle hover, disclosure chevron, symbol, name, and eye/lock on hover.
+fn layer_glyph_left(row: egui::Rect, depth: usize) -> f32 {
+    let left = row.left() + theme::ROW_INSET + depth as f32 * theme::TREE_INDENT;
+    (left + theme::DISCLOSURE_SLOT).min(row.right() - 60.0)
+}
+
+/// One sidebar row with a disclosure chevron, layer type, name, and visibility controls.
 fn layer_row(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -524,33 +522,26 @@ fn layer_row(
     let p = theme::pal(ui);
     let selected = ed.selection.contains(&id);
     let width = ui.available_width();
+    let height = if depth == 0 {
+        theme::CONTROL_HEIGHT
+    } else {
+        theme::COMPACT_ROW_HEIGHT
+    };
     let (row, resp) =
-        ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click_and_drag());
     st.layer_rows.push((id, row, depth));
     if resp.drag_started() && !n.locked && filter.is_none() {
         st.layer_drag = Some((id, None));
     }
     let hovered = ui.rect_contains_pointer(row);
     if selected {
-        ui.painter()
-            .rect_filled(row, theme::CONTROL_RADIUS, p.selected);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.selected);
     } else if hovered {
-        ui.painter()
-            .rect_filled(row, theme::CONTROL_RADIUS, p.hover);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.hover);
     }
-    let fg = if selected {
-        Color32::WHITE
-    } else if n.visible {
-        p.text
-    } else {
-        p.secondary
-    };
-    let fg2 = if selected {
-        Color32::from_white_alpha(200)
-    } else {
-        p.secondary
-    };
-    let mut x = (row.left() + 4.0 + depth as f32 * 14.0).min(row.right() - 76.0);
+    let fg = if n.visible { p.text } else { p.secondary };
+    let fg2 = if selected { p.icon } else { p.icon_muted };
+    let glyph_left = layer_glyph_left(row, depth);
     let cy = row.center().y;
     let sq = |x: f32, s: f32| {
         egui::Rect::from_center_size(egui::pos2(x + s / 2.0, cy), egui::vec2(s, s))
@@ -559,7 +550,7 @@ fn layer_row(
     // Disclosure chevron.
     if !n.children.is_empty() && filter.is_none() {
         let open = !st.collapsed.contains(&id);
-        let r = sq(x, 14.0);
+        let r = sq(glyph_left - theme::DISCLOSURE_SLOT, theme::DISCLOSURE_SLOT);
         let cr = ui.interact(
             r.expand(2.0),
             ui.id().with(("disclose", id)),
@@ -583,17 +574,16 @@ fn layer_row(
             }
         }
     }
-    x += 16.0;
     theme::paint_icon(
         ui.painter(),
-        sq(x, theme::ROW_GLYPH),
+        sq(glyph_left, theme::ROW_GLYPH),
         node_icon(ed, &n),
         fg2,
     );
-    x += 20.0;
+    let x = glyph_left + theme::ROW_GLYPH + theme::ICON_GAP;
 
     // Trailing eye / lock buttons: always shown when hidden or locked, otherwise on hover.
-    let mut right = row.right() - 4.0;
+    let mut right = row.right() - theme::ROW_INSET;
     let mut trailing = |ui: &mut Ui, icon: Icon, tip: &str, show: bool| -> bool {
         let r = egui::Rect::from_center_size(egui::pos2(right - 9.0, cy), egui::vec2(18.0, 18.0));
         if !show {
@@ -604,7 +594,7 @@ fn layer_row(
         if b.hovered() {
             ui.painter().rect_filled(
                 r,
-                5.0,
+                theme::CONTROL_RADIUS,
                 if selected {
                     Color32::from_white_alpha(40)
                 } else {
@@ -639,8 +629,10 @@ fn layer_row(
     }
 
     // Name, or an inline rename field.
-    let name_rect =
-        egui::Rect::from_min_max(egui::pos2(x, row.top()), egui::pos2(right, row.bottom()));
+    let name_rect = egui::Rect::from_min_max(
+        egui::pos2(x, row.top()),
+        egui::pos2(right.max(x), row.bottom()),
+    );
     let editing = st
         .renaming
         .as_ref()
@@ -771,7 +763,7 @@ fn help(ctx: &egui::Context, st: &mut UiState, canvas: egui::Rect) {
             let p = theme::pal(ui);
             egui::Frame::popup(ui.style())
                 .fill(p.popover)
-                .corner_radius(12.0)
+                .corner_radius(theme::PANEL_RADIUS)
                 .inner_margin(16.0)
                 .show(ui, |ui| {
                     ui.set_width(width);

@@ -569,7 +569,7 @@ fn peek_card(ctx: &egui::Context, ed: &Editor, t: &Thread, at: Pos2, canvas: Rec
                 .fill(p.popover)
                 .stroke(Stroke::new(1.0, p.separator))
                 .shadow(shadow())
-                .corner_radius(bubble(14.0))
+                .corner_radius(bubble(f32::from(theme::PANEL_RADIUS)))
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_width(CARD_W - 24.0);
@@ -629,7 +629,7 @@ fn peek_card(ctx: &egui::Context, ed: &Editor, t: &Thread, at: Pos2, canvas: Rec
 fn tag(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::NONE
         .fill(color.gamma_multiply(0.14))
-        .corner_radius(4.0)
+        .corner_radius(theme::CONTROL_RADIUS)
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
             ui.label(RichText::new(text).font(theme::medium(10.0)).color(color));
@@ -661,7 +661,7 @@ fn popover(ctx: &egui::Context, at: Pos2, canvas: Rect, body: impl FnOnce(&mut U
                     spread: 0,
                     color: Color32::from_black_alpha(40),
                 })
-                .corner_radius(12.0)
+                .corner_radius(theme::PANEL_RADIUS)
                 .show(ui, |ui| {
                     ui.set_width(POPOVER_W);
                     ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
@@ -707,7 +707,7 @@ fn node_chip(ui: &mut Ui, ed: &Editor, node: Option<NodeId>, acts: &mut Vec<Act>
         )
         .fill(p.control)
         .stroke(Stroke::NONE)
-        .corner_radius(5.0)
+        .corner_radius(theme::CONTROL_RADIUS)
         .min_size(vec2(0.0, 20.0)),
     );
     if r.on_hover_text("Select this layer").clicked() {
@@ -791,7 +791,7 @@ fn thread_view(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi, t: &Thread, ac
                 )
                 .fill(if resolved { p.control } else { theme::accent() })
                 .stroke(Stroke::NONE)
-                .corner_radius(11.0)
+                .corner_radius(theme::CONTROL_RADIUS)
                 .min_size(vec2(0.0, 22.0));
                 if ui.add(b).on_hover_text(tip).clicked() {
                     acts.push(Act::Status(t.id.clone(), next));
@@ -807,7 +807,7 @@ fn thread_view(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi, t: &Thread, ac
                 .unwrap_or_else(|| "Resolved".into());
             egui::Frame::NONE
                 .fill(p.control)
-                .corner_radius(6.0)
+                .corner_radius(theme::CONTROL_RADIUS)
                 .inner_margin(egui::Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -951,7 +951,7 @@ fn message(
                             )
                             .fill(fill)
                             .stroke(stroke)
-                            .corner_radius(11.0)
+                            .corner_radius(theme::CONTROL_RADIUS)
                             .min_size(vec2(0.0, 22.0)),
                         );
                         if r.on_hover_text(names.join(", ")).clicked() {
@@ -969,9 +969,9 @@ fn small_icon(ui: &mut Ui, icon: Icon, tip: &str) -> egui::Response {
     let p = theme::pal(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 5.0, p.hover);
+        ui.painter().rect_filled(r, theme::CONTROL_RADIUS, p.hover);
     }
-    let color = if resp.hovered() { p.text } else { p.tertiary };
+    let color = if resp.hovered() { p.text } else { p.icon_muted };
     theme::paint_icon(ui.painter(), r.shrink(4.0), icon, color);
     resp.on_hover_text(tip)
 }
@@ -980,7 +980,7 @@ fn reaction_picker(ui: &mut Ui, t: &Thread, message: &str, acts: &mut Vec<Act>) 
     let p = theme::pal(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 5.0, p.hover);
+        ui.painter().rect_filled(r, theme::CONTROL_RADIUS, p.hover);
     }
     let color = if resp.hovered() { p.text } else { p.tertiary };
     paint_smiley(ui.painter(), r.shrink(4.0), color);
@@ -1021,13 +1021,13 @@ fn attachment_chip(ui: &mut Ui, f: &Attachment, remove: Option<&mut bool>) -> eg
     let p = theme::pal(ui);
     let r = egui::Frame::NONE
         .fill(p.control)
-        .corner_radius(6.0)
+        .corner_radius(theme::CONTROL_RADIUS)
         .inner_margin(egui::Margin::symmetric(6, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                theme::paint_icon(ui.painter(), r, Icon::Attach, p.secondary);
+                theme::paint_icon(ui.painter(), r, Icon::Attach, p.icon_muted);
                 ui.add(
                     egui::Label::new(RichText::new(&f.name).size(theme::SECONDARY))
                         .truncate()
@@ -1142,7 +1142,7 @@ fn composer(ui: &mut Ui, ed: &mut Editor, c: &mut Composer, o: ComposerOpts) -> 
     egui::Frame::NONE
         .fill(p.field)
         .stroke(Stroke::new(if had_focus { 1.5 } else { 1.0 }, border))
-        .corner_radius(10.0)
+        .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin {
             left: 10,
             right: 6,
@@ -1234,7 +1234,7 @@ fn composer(ui: &mut Ui, ed: &mut Editor, c: &mut Composer, o: ComposerOpts) -> 
         egui::Frame::NONE
             .fill(p.popover)
             .stroke(Stroke::new(1.0, p.separator))
-            .corner_radius(8.0)
+            .corner_radius(theme::CARD_RADIUS)
             .inner_margin(4.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1246,8 +1246,11 @@ fn composer(ui: &mut Ui, ed: &mut Editor, c: &mut Composer, o: ComposerOpts) -> 
                         c.pick = i;
                     }
                     if i == c.pick {
-                        ui.painter()
-                            .rect_filled(r, 6.0, theme::accent().gamma_multiply(0.14));
+                        ui.painter().rect_filled(
+                            r,
+                            theme::CONTROL_RADIUS,
+                            theme::accent().gamma_multiply(0.14),
+                        );
                     }
                     let av = Rect::from_center_size(
                         pos2(r.left() + 16.0, r.center().y),
@@ -1473,7 +1476,7 @@ fn send_bar(ctx: &egui::Context, ed: &Editor, canvas: Rect, acts: &mut Vec<Act>)
                 .fill(p.popover)
                 .stroke(Stroke::new(1.0, p.separator))
                 .shadow(shadow())
-                .corner_radius(18.0)
+                .corner_radius(theme::PANEL_RADIUS)
                 .inner_margin(egui::Margin {
                     left: 14,
                     right: 5,
@@ -1499,7 +1502,7 @@ fn send_bar(ctx: &egui::Context, ed: &Editor, canvas: Rect, acts: &mut Vec<Act>)
                         )
                         .fill(theme::accent())
                         .stroke(Stroke::NONE)
-                        .corner_radius(13.0)
+                        .corner_radius(theme::CONTROL_RADIUS)
                         .min_size(vec2(64.0, 26.0));
                         if ui
                             .add(send)
@@ -1657,8 +1660,11 @@ pub(super) fn agent_panel(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi) {
             .find(|(id, _, _)| Some(id.as_str()) == current.as_deref())
             .map_or("New conversation", |(_, title, _)| title);
         let choose = ui.add_sized(
-            [(ui.available_width() - 38.0).max(0.0), 30.0],
-            egui::Button::new(format!("{label}  ⌄")).truncate(),
+            [
+                (ui.available_width() - theme::CONTROL_HEIGHT - theme::ICON_GAP).max(0.0),
+                theme::CONTROL_HEIGHT,
+            ],
+            super::workspace::disclosure_button(ui, RichText::new(label)).truncate(),
         );
         egui::Popup::menu(&choose).show(|ui| {
             if threads.is_empty() {
@@ -1675,8 +1681,8 @@ pub(super) fn agent_panel(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi) {
                 }
             }
         });
-        let plus =
-            theme::icon_button(ui, Icon::Plus, 30.0, false).on_hover_text("New agent conversation");
+        let plus = theme::icon_button(ui, Icon::Plus, theme::CONTROL_HEIGHT, false)
+            .on_hover_text("New agent conversation");
         egui::Popup::menu(&plus).show(|ui| {
             if ui.button("New conversation").clicked() {
                 start_conversation(ed, st, None);
@@ -1692,7 +1698,7 @@ pub(super) fn agent_panel(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi) {
             }
         });
     });
-    ui.add_space(6.0);
+    ui.add_space(theme::SECTION_GAP);
     if !st.docked {
         ui.label(RichText::new("Choose a conversation to read it here.").weak());
         return;
@@ -1793,8 +1799,8 @@ pub(super) fn agent_panel(ui: &mut Ui, ed: &mut Editor, st: &mut CommentsUi) {
                     };
                     egui::Frame::NONE
                         .fill(fill)
-                        .corner_radius(8)
-                        .inner_margin(7)
+                        .corner_radius(theme::CARD_RADIUS)
+                        .inner_margin(theme::SIDEBAR_INSET)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             message(ui, ed, t, index, &known, now, &mut acts);
@@ -1847,7 +1853,7 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, Str
     let p = theme::pal(ui);
     egui::Frame::NONE
         .fill(p.control)
-        .corner_radius(7.0)
+        .corner_radius(theme::TRACK_RADIUS)
         .inner_margin(2.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -1865,7 +1871,7 @@ fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, options: &[(T, Str
                     )
                     .fill(if on { p.popover } else { Color32::TRANSPARENT })
                     .stroke(Stroke::NONE)
-                    .corner_radius(5.0)
+                    .corner_radius(theme::THUMB_RADIUS)
                     .min_size(vec2(0.0, 20.0));
                     if ui.add(b).clicked() {
                         *value = *v;
@@ -2127,7 +2133,7 @@ fn card(
     let text_color = if resolved { p.secondary } else { p.text };
     let r = egui::Frame::NONE
         .fill(fill)
-        .corner_radius(8.0)
+        .corner_radius(theme::CARD_RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

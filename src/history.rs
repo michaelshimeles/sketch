@@ -5,7 +5,7 @@
 //! and pushes a [`Change`] that can be applied in either direction.
 
 use crate::geom::V2;
-use crate::model::{Document, Node, NodeId};
+use crate::model::{Color, Document, Node, NodeId};
 use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 500;
@@ -23,6 +23,8 @@ pub struct Change {
     entries: Vec<Entry>,
     root: Option<(Vec<NodeId>, Vec<NodeId>)>,
     next_id: (u64, u64),
+    /// Page background before and after, when it changed.
+    background: Option<(Option<Color>, Option<Color>)>,
     coalesce_key: Option<String>,
 }
 
@@ -51,6 +53,9 @@ impl Change {
         } else {
             self.next_id.0
         };
+        if let Some((before, after)) = self.background {
+            doc.background = if forward { after } else { before };
+        }
     }
 }
 
@@ -62,6 +67,7 @@ pub struct Recording {
     order: Vec<NodeId>,
     root_before: Option<Vec<NodeId>>,
     next_id_before: u64,
+    background_before: Option<Color>,
 }
 
 impl Recording {
@@ -77,6 +83,7 @@ impl Recording {
         Recording {
             label: label.into(),
             next_id_before: doc.next_id,
+            background_before: doc.background,
             ..Default::default()
         }
     }
@@ -125,6 +132,11 @@ impl<'a> Tx<'a> {
 
     pub fn alloc_id(&mut self) -> NodeId {
         self.doc.alloc_id()
+    }
+
+    /// Set the page's canvas color (None follows the app setting).
+    pub fn set_background(&mut self, color: Option<Color>) {
+        self.doc.background = color;
     }
 
     /// Insert a node under `parent` at `index` (None = top of the stack).
@@ -229,7 +241,9 @@ impl History {
             .root_before
             .filter(|b| *b != doc.root)
             .map(|b| (b, doc.root.clone()));
-        if entries.is_empty() && root.is_none() {
+        let background = (rec.background_before != doc.background)
+            .then_some((rec.background_before, doc.background));
+        if entries.is_empty() && root.is_none() && background.is_none() {
             return false;
         }
         let change = Change {
@@ -237,6 +251,7 @@ impl History {
             entries,
             root,
             next_id: (rec.next_id_before, doc.next_id),
+            background,
             coalesce_key,
         };
         self.generation += 1;
@@ -312,6 +327,17 @@ fn merge(older: &mut Change, newer: Change) {
         _ => {}
     }
     older.next_id.1 = newer.next_id.1;
+    match (&mut older.background, newer.background) {
+        (Some((_, after)), Some((_, new_after))) => *after = new_after,
+        (b @ None, Some(nb)) => *b = Some(nb),
+        _ => {}
+    }
+    if older
+        .background
+        .is_some_and(|(before, after)| before == after)
+    {
+        older.background = None;
+    }
 }
 
 #[cfg(test)]

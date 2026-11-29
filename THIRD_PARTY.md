@@ -19,7 +19,7 @@ Each ported module starts with a comment naming its source.
 
 ## Icons
 
-The navigation controls use SVG paths from [Hugeicons Core Free 4.4.0](https://github.com/hugeicons/hugeicons)
+The workspace controls and layer symbols use SVG paths from [Hugeicons Core Free 4.4.0](https://github.com/hugeicons/hugeicons)
 in `assets/icons/hugeicons/`. The free set uses the MIT license below.
 
 ## Dependencies

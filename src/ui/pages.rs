@@ -14,7 +14,7 @@ pub struct PagesUi {
     drag: Option<(usize, usize)>,
 }
 
-const ROW_H: f32 = 24.0;
+const ROW_STRIDE: f32 = theme::CONTROL_HEIGHT + theme::ROW_GAP;
 
 #[derive(Clone, Copy)]
 enum PageAction {
@@ -99,14 +99,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool, quer
         ui.label(RichText::new("No matching pages").small().weak());
         return;
     }
-    let max_h = shown.len().min(6) as f32 * (ROW_H + 1.0);
+    let max_h = shown.len().min(6) as f32 * ROW_STRIDE;
     let mut action = None;
     egui::ScrollArea::vertical()
         .id_salt("pages")
         .max_height(max_h)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().item_spacing.y = theme::ROW_GAP;
             let top = ui.cursor().top();
             for i in shown {
                 ui.push_id(ed.pages[i].id.clone(), |ui| {
@@ -140,7 +140,7 @@ fn page_row(
     let p = theme::pal(ui);
     let active = i == ed.active_page;
     let (row, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), ROW_H),
+        egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT),
         if reorder {
             egui::Sense::click_and_drag()
         } else {
@@ -148,11 +148,9 @@ fn page_row(
         },
     );
     if active {
-        ui.painter()
-            .rect_filled(row, theme::CONTROL_RADIUS, p.selected);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.selected);
     } else if resp.hovered() {
-        ui.painter()
-            .rect_filled(row, theme::CONTROL_RADIUS, p.hover);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.hover);
     }
     // Drop indicator while dragging.
     if let Some((from, to)) = st.pages.drag
@@ -166,15 +164,21 @@ fn page_row(
     theme::paint_icon(
         ui.painter(),
         egui::Rect::from_center_size(
-            egui::pos2(row.left() + 14.0, row.center().y),
+            egui::pos2(
+                row.left() + theme::ROW_INSET + theme::ROW_GLYPH / 2.0,
+                row.center().y,
+            ),
             egui::Vec2::splat(theme::ROW_GLYPH),
         ),
         Icon::Page,
-        p.secondary,
+        p.icon_muted,
     );
     let name_rect = egui::Rect::from_min_max(
-        egui::pos2(row.left() + 28.0, row.top()),
-        egui::pos2(row.right() - 4.0, row.bottom()),
+        egui::pos2(
+            row.left() + theme::ROW_INSET + theme::ROW_GLYPH + theme::ICON_GAP,
+            row.top(),
+        ),
+        egui::pos2(row.right() - theme::ROW_INSET, row.bottom()),
     );
     if let Some((target, name)) = &mut st.pages.renaming
         && *target == id
@@ -223,7 +227,7 @@ fn page_row(
         && let Some(pos) = ui.input(|inp| inp.pointer.interact_pos())
         && let Some((from, _)) = st.pages.drag
     {
-        let to = ((pos.y - top) / (ROW_H + 1.0)).floor().max(0.0) as usize;
+        let to = ((pos.y - top) / ROW_STRIDE).floor().max(0.0) as usize;
         st.pages.drag = Some((from, to.min(ed.pages.len() - 1)));
     }
     let mut action = None;

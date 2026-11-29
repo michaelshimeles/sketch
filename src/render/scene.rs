@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 pub const CANVAS_BG: Color = Color::rgb(0xee, 0xee, 0xf0);
 pub const GRID_DOT: Color = Color::rgb(0xcf, 0xcf, 0xd6);
-pub const WORKSPACE_BG: Color = Color::rgb(0x0a, 0x0a, 0x0a);
-pub const WORKSPACE_GRID: Color = Color::rgb(0x17, 0x17, 0x17);
+pub const WORKSPACE_BG: Color = Color::rgb(0x1e, 0x1e, 0x1e);
+pub const WORKSPACE_GRID: Color = Color::rgb(0x33, 0x33, 0x33);
 pub const ACCENT: Color = Color::rgb(0x2b, 0x7f, 0xff);
 pub const GUIDE: Color = Color::rgb(0xf2, 0x2f, 0x7a);
 
@@ -310,12 +310,15 @@ fn overlay(mb: &mut MeshBuilder, ed: &Editor, offset: V2, workspace: bool) {
                 rgba(Color::rgb(0x2e, 0x2e, 0x2e))
             };
             mb.fill_path(
-                &MeshBuilder::rounded_rect_path(r, 5.0),
+                &MeshBuilder::rounded_rect_path(r, f64::from(crate::theme::ROW_RADIUS)),
                 edge,
                 FillRule::NonZero,
             );
             mb.fill_path(
-                &MeshBuilder::rounded_rect_path(r.inflate(-1.0), 4.0),
+                &MeshBuilder::rounded_rect_path(
+                    r.inflate(-1.0),
+                    f64::from(crate::theme::ROW_RADIUS) - 1.0,
+                ),
                 rgba(Color::rgb(0x14, 0x14, 0x14)),
                 FillRule::NonZero,
             );
@@ -655,6 +658,27 @@ pub(super) fn workspace_canvas(
     render_canvas(ed, cache, offset, show_grid, true, light_canvas, preview)
 }
 
+/// Canvas and grid-dot colors: the page's own color when it has one, otherwise the
+/// app's light or dark canvas. Dots are a slight step toward contrast from the canvas.
+pub fn canvas_colors(page: Option<Color>, light_canvas: bool) -> (Color, Color) {
+    let Some(c) = page else {
+        return if light_canvas {
+            (CANVAS_BG, GRID_DOT)
+        } else {
+            (WORKSPACE_BG, WORKSPACE_GRID)
+        };
+    };
+    let bg = Color::rgb(c.r, c.g, c.b);
+    let luma = 0.2126 * f32::from(bg.r) + 0.7152 * f32::from(bg.g) + 0.0722 * f32::from(bg.b);
+    let (toward, amount) = if luma < 128.0 {
+        (255.0, 0.12)
+    } else {
+        (0.0, 0.14)
+    };
+    let mix = |v: u8| (f32::from(v) + (toward - f32::from(v)) * amount).round() as u8;
+    (bg, Color::rgb(mix(bg.r), mix(bg.g), mix(bg.b)))
+}
+
 fn render_canvas(
     ed: &Editor,
     cache: &mut SceneCache,
@@ -672,24 +696,10 @@ fn render_canvas(
     };
     let mut under = MeshBuilder::default();
     under.set_clip(Some(v.canvas_rect()));
-    under.rect(
-        v.canvas_rect(),
-        rgba(if light_canvas {
-            CANVAS_BG
-        } else {
-            WORKSPACE_BG
-        }),
-    );
+    let (bg, dot) = canvas_colors(ed.doc.background, light_canvas);
+    under.rect(v.canvas_rect(), rgba(bg));
     if show_grid && !preview {
-        grid(
-            &mut under,
-            &v,
-            if light_canvas {
-                GRID_DOT
-            } else {
-                WORKSPACE_GRID
-            },
-        );
+        grid(&mut under, &v, dot);
     }
     let vis = ed.camera.visible_world(ed.viewport);
     let bucket = zoom_bucket(ed.camera.zoom);

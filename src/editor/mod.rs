@@ -67,7 +67,7 @@ impl Tool {
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Tool::Select => "Select",
+            Tool::Select => "Move",
             Tool::Hand => "Hand",
             Tool::Frame => "Frame",
             Tool::Rect => "Rectangle",
@@ -267,6 +267,9 @@ pub struct Editor {
     pub doc_stamp: u64,
     /// Fit the camera to the content once the real viewport size is known.
     pub pending_fit: bool,
+    /// A click landed on empty canvas and left nothing selected. The UI shows the
+    /// page's styles and clears the flag.
+    pub page_clicked: bool,
     /// Pages of the open project; the active one's content is `doc`/`history`/`camera`.
     pub pages: Vec<PageSlot>,
     pub active_page: usize,
@@ -356,6 +359,7 @@ impl Editor {
             revision: 0,
             doc_stamp: next_stamp(),
             pending_fit: false,
+            page_clicked: false,
             pages: vec![PageSlot::new(&name)],
             active_page: 0,
             meta_dirty: false,
@@ -412,6 +416,17 @@ impl Editor {
         {
             self.revision += 1;
         }
+    }
+
+    /// Set the page's canvas color as one undo step; repeated edits (dragging in the
+    /// color picker) coalesce. None goes back to the app's canvas setting.
+    pub fn set_page_background(&mut self, color: Option<Color>) {
+        if self.doc.background == color {
+            return;
+        }
+        self.edit_coalescing("Change page color", "page-background", |tx| {
+            tx.set_background(color)
+        });
     }
 
     /// Run one edit as a complete transaction.
@@ -1536,7 +1551,14 @@ impl Editor {
                 self.guides.clear();
                 self.commit();
             }
-            Gesture::Marquee { .. } => {
+            Gesture::Marquee { scope, .. } => {
+                let zoom = self.camera.zoom;
+                let click = self
+                    .marquee
+                    .is_none_or(|r| r.w * zoom < DRAG_THRESHOLD && r.h * zoom < DRAG_THRESHOLD);
+                if click && scope.is_none() && self.selection.is_empty() {
+                    self.page_clicked = true;
+                }
                 self.marquee = None;
             }
             Gesture::Create { tool, start, id } => {

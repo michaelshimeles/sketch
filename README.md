@@ -320,7 +320,7 @@ select, Shift-click to add, double-click to rename, and use 👁 / 🔒 to hide 
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
-| V / 1 | Select | ⌘K | Command palette |
+| V / 1 | Move | ⌘K | Command palette |
 | H, or hold Space | Hand (pan) | ⌘Z / ⌘⇧Z | Undo / redo |
 | F or A | Frame | ⌘G / ⌘⇧G | Group / ungroup |
 | R / 2, O / 4, D / 3 | Rectangle, ellipse, diamond | ⌘⌥G | Frame selection |
@@ -337,7 +337,7 @@ select, Shift-click to add, double-click to rename, and use 👁 / 🔒 to hide 
 | ⌥-drag | Duplicate while dragging | ⌘⌥C / ⌘⌥V | Copy / paste properties |
 | ⌥ hover | Measure distances | ⌘R | Rename |
 | ⌘= / ⌘- / ⇧0 | Zoom in / out / 100% | ⇧1 / ⇧2 | Zoom to fit / selection |
-| PageUp / PageDown | Previous / next page | ⌘\\ | Show / hide UI |
+| PageUp / PageDown | Previous / next page | ⌘\\ | Show / hide sidebars |
 
 ## Feature parity: Paper / Figma / Excalidraw vs Sketch
 

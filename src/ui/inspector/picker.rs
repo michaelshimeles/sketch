@@ -117,7 +117,7 @@ pub(super) fn field(
             )
             .fill(theme::accent().gamma_multiply(0.18))
             .stroke(egui::Stroke::new(1.0, theme::accent().gamma_multiply(0.6)))
-            .corner_radius(10.0)
+            .corner_radius(theme::CONTROL_RADIUS)
             .truncate()
             .min_size(egui::vec2(width, 20.0));
             let (resp, inner) = egui::containers::menu::MenuButton::from_button(button)

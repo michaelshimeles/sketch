@@ -235,7 +235,7 @@ pub fn draw(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState, canvas: egui
             let p = theme::pal(ui);
             egui::Frame::popup(ui.style())
                 .fill(p.popover)
-                .corner_radius(12.0)
+                .corner_radius(theme::PANEL_RADIUS)
                 .inner_margin(8.0)
                 .show(ui, |ui| {
                     ui.set_width(width);
@@ -264,10 +264,14 @@ pub fn draw(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState, canvas: egui
                                     egui::Sense::click(),
                                 );
                                 if sel {
-                                    ui.painter().rect_filled(row, 6.0, theme::accent());
+                                    ui.painter().rect_filled(
+                                        row,
+                                        theme::ROW_RADIUS,
+                                        theme::accent(),
+                                    );
                                     ui.scroll_to_rect(row, None);
                                 } else if resp.hovered() {
-                                    ui.painter().rect_filled(row, 6.0, p.hover);
+                                    ui.painter().rect_filled(row, theme::ROW_RADIUS, p.hover);
                                 }
                                 let fg = if sel { Color32::WHITE } else { p.text };
                                 ui.painter().text(

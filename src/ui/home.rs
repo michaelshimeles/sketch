@@ -88,7 +88,7 @@ fn plural(n: u64, unit: &str) -> String {
     }
 }
 
-pub fn draw(ui: &mut Ui, hv: &mut HomeView, native_chrome: bool, translucent: bool) {
+pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
     let p = theme::pal(ui);
     egui::Panel::left("home-sidebar")
         .resizable(false)
@@ -103,10 +103,7 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, native_chrome: bool, translucent: bo
                 .inner_margin(egui::Margin::symmetric(10, 8)),
         )
         .show(ui, |ui| {
-            if native_chrome {
-                ui.add_space(theme::TOOLBAR_H - 8.0);
-            }
-            ui.add_space(4.0);
+            ui.add_space(12.0);
             ui.label(
                 RichText::new("Sketch")
                     .font(theme::semibold(theme::SECONDARY))
@@ -208,9 +205,9 @@ fn sidebar_item(
     let (row, resp) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
     if selected {
-        ui.painter().rect_filled(row, 6.0, p.pressed);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.pressed);
     } else if resp.hovered() {
-        ui.painter().rect_filled(row, 6.0, p.hover);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.hover);
     }
     let ir = egui::Rect::from_center_size(
         egui::pos2(row.left() + 16.0, row.center().y),
@@ -291,9 +288,9 @@ fn card_frame(
     let painter = ui.painter();
     painter.rect_filled(
         rect,
-        8.0,
+        theme::CARD_RADIUS,
         if ui.visuals().dark_mode {
-            Color32::from_rgb(0x1f, 0x1f, 0x21)
+            Color32::from_gray(0x1e)
         } else {
             Color32::from_rgb(0xee, 0xee, 0xf0)
         },
@@ -322,7 +319,7 @@ fn card_frame(
     }
     ui.painter().rect_stroke(
         rect,
-        8.0,
+        theme::CARD_RADIUS,
         egui::Stroke::new(
             if hovered { 2.0 } else { 1.0 },
             if hovered {

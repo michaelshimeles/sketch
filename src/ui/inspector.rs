@@ -148,8 +148,11 @@ fn icon_btn(ui: &mut Ui, icon: theme::Icon, on: bool, tip: &str) -> bool {
 
 fn icon_toggle(ui: &mut Ui, label: &str, on: bool, tip: &str) -> bool {
     ui.add(
-        egui::Button::selectable(on, RichText::new(label).font(theme::semibold(12.0)))
-            .min_size(egui::vec2(24.0, 20.0)),
+        egui::Button::selectable(
+            on,
+            RichText::new(label).font(theme::semibold(theme::CONTROL_LABEL)),
+        )
+        .min_size(egui::vec2(24.0, 20.0)),
     )
     .on_hover_text(tip)
     .clicked()
@@ -169,6 +172,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             ui.spacing_mut().item_spacing.y = 5.0;
             let ids = ed.top_selection();
             if ids.is_empty() {
+                page_section(ui, ed, st.light_canvas);
+                separator(ui);
                 nothing_selected(ui, ed);
                 separator(ui);
                 tokens::section(ui, ed);
@@ -243,11 +248,11 @@ fn swatches(ui: &mut Ui, current: Color) -> Option<Color> {
         ui.spacing_mut().item_spacing.x = 4.0;
         for c in STICKY_COLORS {
             let (r, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-            ui.painter().rect_filled(r, 5.0, c32(c));
+            ui.painter().rect_filled(r, theme::CONTROL_RADIUS, c32(c));
             if c == current {
                 ui.painter().rect_stroke(
                     r,
-                    5.0,
+                    theme::CONTROL_RADIUS,
                     egui::Stroke::new(2.0, theme::accent()),
                     egui::StrokeKind::Outside,
                 );
@@ -508,13 +513,66 @@ fn nothing_selected(ui: &mut Ui, ed: &mut Editor) {
             ed.ink_color = from32(c);
         }
     });
-    separator(ui);
+}
+
+/// What a click on empty canvas shows: the page's name and canvas color.
+fn page_section(ui: &mut Ui, ed: &mut Editor, light_canvas: bool) {
     ui.label(title_text("Page"));
-    let mut name = ed.page_name().to_string();
-    if ui.text_edit_singleline(&mut name).changed() {
-        let i = ed.active_page;
-        ed.rename_page(i, &name);
-    }
+    row(ui, "Name", |ui| {
+        let mut name = ed.page_name().to_string();
+        if ui.text_edit_singleline(&mut name).changed() {
+            let i = ed.active_page;
+            ed.rename_page(i, &name);
+        }
+    });
+    row(ui, "Color", |ui| {
+        let (shown, _) = crate::render::scene::canvas_colors(ed.doc.background, light_canvas);
+        let mut rgb = [shown.r, shown.g, shown.b];
+        let r = ui
+            .color_edit_button_srgb(&mut rgb)
+            .on_hover_text("Canvas color for this page");
+        if r.changed() {
+            ed.set_page_background(Some(Color::rgb(rgb[0], rgb[1], rgb[2])));
+        }
+        seal_on_release(ed, &r);
+        // The text lives in egui memory while the field has focus, so typing isn't
+        // replaced by the current color every frame.
+        let hex = shown.to_hex();
+        let draft = egui::Id::new("page-color-hex");
+        let mut text = ui
+            .data(|d| d.get_temp::<String>(draft))
+            .unwrap_or_else(|| hex.clone());
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id(draft.with("field"))
+                .font(egui::TextStyle::Monospace)
+                .desired_width(64.0),
+        );
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(draft, text.clone()));
+        } else {
+            ui.data_mut(|d| d.remove::<String>(draft));
+        }
+        if field.lost_focus() {
+            let typed = text.trim();
+            let typed = typed.strip_prefix('#').unwrap_or(typed);
+            if let Some(c) = Color::from_hex(&format!("#{typed}"))
+                && Color::rgb(c.r, c.g, c.b) != shown
+            {
+                ed.set_page_background(Some(Color::rgb(c.r, c.g, c.b)));
+                ed.history.seal();
+            }
+        }
+        if ed.doc.background.is_some()
+            && ui
+                .small_button("Reset")
+                .on_hover_text("Follow the app's canvas color")
+                .clicked()
+        {
+            ed.set_page_background(None);
+            ed.history.seal();
+        }
+    });
     ui.label(
         RichText::new(format!("{} layers", ed.doc.nodes.len()))
             .size(theme::SECONDARY)

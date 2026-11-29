@@ -162,7 +162,7 @@ fn bindings() -> Vec<(Key, Chord, Action, &'static str)> {
         (Char('c'), CMD_ALT_SHIFT, A::CopyAsSvg, "Copy as SVG"),
         (Char('/'), CMD_SHIFT, A::CommandPalette, "Command palette"),
         (Char('r'), CMD, A::Rename, "Rename layer"),
-        (Char('\\'), CMD, A::ToggleUi, "Show / hide UI"),
+        (Char('\\'), CMD, A::ToggleUi, "Show / hide sidebars"),
         (Char('/'), CMD, A::ToggleHelp, "Keyboard shortcuts"),
         (Char('?'), SHIFT, A::ToggleHelp, "Keyboard shortcuts"),
         (Char('\''), CMD_SHIFT, A::ToggleGrid, "Show / hide dot grid"),

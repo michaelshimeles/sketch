@@ -7,6 +7,7 @@ use egui::{
 use std::sync::Arc;
 
 mod glyphs;
+pub(crate) use glyphs::image as icon_image;
 
 pub static INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
 pub static INTER_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
@@ -15,21 +16,44 @@ pub static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBol
 /// Blue for selection outlines, drag indicators, and links.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2b, 0x7f, 0xff);
 
-/// Rhea uses a 0.45rem base radius, about 7 points at the default size.
-pub const CONTROL_RADIUS: u8 = 7;
-pub const PANEL_RADIUS: u8 = 10;
+// Corners nest: a surface's radius is its child's radius plus the padding between
+// them. Buttons and fields use 4pt, so the segmented track (3pt thumb, 3pt inset)
+// uses 6pt, cards inside a sidebar use 8pt, and floating panels (8pt inset around
+// 4pt buttons) use 12pt.
+pub const CONTROL_RADIUS: u8 = 4;
+pub const ROW_RADIUS: u8 = 4;
+pub const THUMB_RADIUS: u8 = 3;
+pub const TRACK_RADIUS: u8 = 6;
+pub const CARD_RADIUS: u8 = 8;
+pub const PANEL_RADIUS: u8 = 12;
+pub const TAB_INSET: f32 = 2.0;
+pub const CONTROL_HEIGHT: f32 = 32.0;
+pub const COMPACT_ROW_HEIGHT: f32 = 28.0;
+pub const ROW_GAP: f32 = 4.0;
+pub const ICON_GAP: f32 = 8.0;
+pub const BUTTON_ICON_GAP: f32 = 6.0;
+pub const SECTION_GAP: f32 = 8.0;
+pub const SIDEBAR_INSET: i8 = 8;
+pub const ROW_INSET: f32 = 10.0;
+pub const TREE_INDENT: f32 = 16.0;
+pub const DISCLOSURE_SLOT: f32 = 16.0;
+pub const BUTTON_INSET: i8 = 12;
 
-/// Body text (13pt) and secondary text (11pt), as in AppKit.
-pub const BODY: f32 = 13.0;
-pub const SECONDARY: f32 = 11.0;
+/// Body text (11pt) and secondary text (10pt) for sidebars, menus and panels, the
+/// compact scale design tools use. The top bar keeps larger labels.
+pub const BODY: f32 = 11.0;
+pub const SECONDARY: f32 = 10.0;
 pub const DOCUMENT_TITLE: f32 = 14.0;
-pub const CONTROL_LABEL: f32 = 12.0;
-pub const TOOL_GLYPH: f32 = 19.0;
-pub const ROW_GLYPH: f32 = 15.0;
-/// Height of the unified toolbar.
+pub const CONTROL_LABEL: f32 = 11.0;
+pub const TOOLBAR_LABEL: f32 = 12.0;
+pub const TOOL_GLYPH: f32 = 16.0;
+pub const ROW_GLYPH: f32 = 16.0;
+/// Height of the Home screen's header bar.
 pub const TOOLBAR_H: f32 = 56.0;
+/// Height of the window bar at the top: traffic lights, the Home tab and the project's tab.
+pub const WINDOW_BAR_H: f32 = 38.0;
 /// Traffic lights: left inset and the height of the bar they are centred in (points).
-pub const TRAFFIC_LIGHTS: (f64, f64) = (14.0, TOOLBAR_H as f64);
+pub const TRAFFIC_LIGHTS: (f64, f64) = (14.0, WINDOW_BAR_H as f64);
 /// Horizontal room the traffic lights need from the window's left edge.
 pub const TRAFFIC_LIGHTS_W: f32 = 76.0;
 
@@ -57,31 +81,38 @@ pub struct Palette {
     pub hover: Color32,
     pub pressed: Color32,
     pub popover: Color32,
+    /// Icons: an off-white in dark mode so glyphs read clearly without the glare
+    /// of pure white. `icon_muted` is for glyphs beside text (layer types, chevrons).
+    pub icon: Color32,
+    pub icon_muted: Color32,
 }
 
 pub fn palette(dark: bool) -> Palette {
     let primary_text = Color32::from_rgb(0xef, 0xf6, 0xff);
     if dark {
-        // The 10% white border composited over the sidebar surface.
-        let border = Color32::from_gray(0x2e);
+        // Neutral grays: a #1e canvas under #2c chrome, with #38 and #44 for
+        // controls and selection. Borders sit between the two surfaces.
+        let border = Color32::from_gray(0x3d);
         Palette {
-            window: Color32::from_gray(0x0a),
-            sidebar: Color32::from_gray(0x17),
-            inspector: Color32::from_gray(0x17),
-            control: Color32::from_rgb(0x27, 0x27, 0x2a),
-            control_border: Color32::from_white_alpha(38),
-            field: Color32::from_gray(0x17),
+            window: Color32::from_gray(0x1e),
+            sidebar: Color32::from_gray(0x2c),
+            inspector: Color32::from_gray(0x2c),
+            control: Color32::from_gray(0x38),
+            control_border: Color32::from_white_alpha(22),
+            field: Color32::from_gray(0x24),
             text: Color32::from_gray(0xfa),
             primary: Color32::from_rgb(0x19, 0x3c, 0xb8),
             primary_text,
-            selected: Color32::from_gray(0x26),
+            selected: Color32::from_gray(0x44),
             focus: Color32::from_gray(0x73),
             secondary: Color32::from_gray(0xa1),
             tertiary: Color32::from_gray(0x89),
             separator: border,
             hover: Color32::from_white_alpha(14),
             pressed: Color32::from_white_alpha(30),
-            popover: Color32::from_gray(0x17),
+            popover: Color32::from_gray(0x2c),
+            icon: Color32::from_gray(0xe6),
+            icon_muted: Color32::from_gray(0xb8),
         }
     } else {
         let border = Color32::from_gray(0xe5);
@@ -103,6 +134,8 @@ pub fn palette(dark: bool) -> Palette {
             hover: Color32::from_black_alpha(10),
             pressed: Color32::from_black_alpha(22),
             popover: Color32::WHITE,
+            icon: Color32::from_gray(0x3a),
+            icon_muted: Color32::from_gray(0x73),
         }
     }
 }
@@ -181,16 +214,16 @@ fn style_for(s: &mut egui::Style, dark: bool) {
         (T::Body, FontId::proportional(BODY)),
         (T::Button, FontId::proportional(BODY)),
         (T::Heading, semibold(BODY)),
-        (T::Monospace, FontId::monospace(12.0)),
+        (T::Monospace, FontId::monospace(BODY)),
     ]
     .into();
     if dark {
         s.animation_time = 0.22;
     }
-    s.spacing.item_spacing = vec2(6.0, 4.0);
-    s.spacing.button_padding = vec2(8.0, 3.0);
-    s.spacing.interact_size = vec2(24.0, 22.0);
-    s.spacing.menu_margin = egui::Margin::same(5);
+    s.spacing.item_spacing = vec2(ICON_GAP, ROW_GAP);
+    s.spacing.button_padding = vec2(8.0, 4.0);
+    s.spacing.interact_size = vec2(COMPACT_ROW_HEIGHT, COMPACT_ROW_HEIGHT);
+    s.spacing.menu_margin = egui::Margin::same(4);
     s.spacing.window_margin = egui::Margin::same(12);
     s.spacing.scroll = egui::style::ScrollStyle {
         bar_width: 7.0,
@@ -321,6 +354,7 @@ pub enum Icon {
     Sidebar,
     SidebarRight,
     Export,
+    Share,
     Grid,
     Trash,
     More,
@@ -403,89 +437,27 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         | Icon::Connector
         | Icon::Sticky
         | Icon::Ink
-        | Icon::LockOpen => unreachable!("handled by the SVG icon set"),
-        Icon::Pointer => {
-            closed(&[
-                pt(4.5, 2.5),
-                pt(12.5, 9.5),
-                pt(8.8, 9.9),
-                pt(10.9, 14.0),
-                pt(9.4, 14.7),
-                pt(7.3, 10.6),
-                pt(4.5, 13.0),
-            ]);
-        }
-        Icon::Pencil => {
-            closed(&[
-                pt(11.0, 2.2),
-                pt(13.8, 5.0),
-                pt(5.5, 13.3),
-                pt(2.2, 13.8),
-                pt(2.7, 10.5),
-            ]);
-            line(&[pt(9.3, 3.9), pt(12.1, 6.7)]);
-        }
-        Icon::Eraser => {
-            closed(&[
-                pt(9.5, 2.5),
-                pt(14.0, 7.0),
-                pt(8.0, 13.0),
-                pt(5.0, 13.0),
-                pt(2.0, 10.0),
-            ]);
-            line(&[pt(5.8, 6.2), pt(10.3, 10.7)]);
-            line(&[pt(8.0, 13.0), pt(14.0, 13.0)]);
-        }
-        Icon::Eye | Icon::EyeSlash => {
-            let mut top = arc(pt(8.0, 13.5), 7.5 * u, -2.4, -0.74, 10);
-            let bottom = arc(pt(8.0, 2.5), 7.5 * u, 0.74, 2.4, 10);
-            top.extend(bottom);
-            closed(&top);
-            painter.circle_stroke(c, 2.0 * u, st);
-            if icon == Icon::EyeSlash {
-                line(&[pt(3.0, 3.0), pt(13.0, 13.0)]);
-            }
-        }
-        Icon::ChevronRight => {
-            line(&[pt(6.0, 3.5), pt(10.5, 8.0), pt(6.0, 12.5)]);
-        }
-        Icon::ChevronDown => {
-            line(&[pt(3.5, 6.0), pt(8.0, 10.5), pt(12.5, 6.0)]);
-        }
-        Icon::ChevronUp => {
-            line(&[pt(3.5, 10.0), pt(8.0, 5.5), pt(12.5, 10.0)]);
-        }
-        Icon::Question => {
-            painter.circle_stroke(c, 6.5 * u, st);
-            painter.text(
-                c + vec2(0.0, 0.3 * u),
-                egui::Align2::CENTER_CENTER,
-                "?",
-                medium(9.5 * u),
-                color,
-            );
-        }
-        Icon::Plus => {
-            line(&[pt(8.0, 3.0), pt(8.0, 13.0)]);
-            line(&[pt(3.0, 8.0), pt(13.0, 8.0)]);
-        }
-        Icon::Minus => {
-            line(&[pt(3.0, 8.0), pt(13.0, 8.0)]);
-        }
-        Icon::Component | Icon::Instance => {
-            let d = [
-                [pt(8.0, 1.8), pt(10.2, 4.0), pt(8.0, 6.2), pt(5.8, 4.0)],
-                [pt(8.0, 9.8), pt(10.2, 12.0), pt(8.0, 14.2), pt(5.8, 12.0)],
-                [pt(4.0, 5.8), pt(6.2, 8.0), pt(4.0, 10.2), pt(1.8, 8.0)],
-                [pt(12.0, 5.8), pt(14.2, 8.0), pt(12.0, 10.2), pt(9.8, 8.0)],
-            ];
-            if icon == Icon::Component {
-                for q in d {
-                    closed(&q);
-                }
-            } else {
-                closed(&[pt(8.0, 1.8), pt(14.2, 8.0), pt(8.0, 14.2), pt(1.8, 8.0)]);
-            }
+        | Icon::LockOpen
+        | Icon::Pointer
+        | Icon::Pencil
+        | Icon::Eraser
+        | Icon::Eye
+        | Icon::EyeSlash
+        | Icon::ChevronUp
+        | Icon::ChevronDown
+        | Icon::ChevronRight
+        | Icon::Plus
+        | Icon::Minus
+        | Icon::Attach
+        | Icon::Check
+        | Icon::Close
+        | Icon::Question
+        | Icon::Laser
+        | Icon::Export
+        | Icon::Share
+        | Icon::Component => unreachable!("handled by the SVG icon set"),
+        Icon::Instance => {
+            closed(&[pt(8.0, 1.8), pt(14.2, 8.0), pt(8.0, 14.2), pt(1.8, 8.0)]);
         }
         Icon::AlignLeft | Icon::AlignHCenter | Icon::AlignRight => {
             let x = match icon {
@@ -587,49 +559,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(&[pt(6.0, 6.0), pt(4.0, 8.0), pt(6.0, 10.0)]);
             line(&[pt(10.0, 6.0), pt(12.0, 8.0), pt(10.0, 10.0)]);
         }
-        Icon::Laser => {
-            line(&[pt(2.5, 13.5), pt(9.5, 6.5)]);
-            painter.circle_filled(pt(11.0, 5.0), 2.2 * u, color);
-            for (dx, dy) in [(0.0, -3.8), (3.8, 0.0), (2.7, -2.7)] {
-                line(&[
-                    pt(11.0 + dx * 0.9, 5.0 + dy * 0.9),
-                    pt(11.0 + dx * 1.35, 5.0 + dy * 1.35),
-                ]);
-            }
-        }
-        Icon::Attach => {
-            // A paper clip: three parallel strokes joined by round ends, tilted 45°.
-            use std::f32::consts::PI;
-            let mut v: Vec<(f32, f32)> = vec![(7.5, 5.0)];
-            let arc_pts = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32| -> Vec<(f32, f32)> {
-                (0..=8)
-                    .map(|i| {
-                        let a = a0 + (a1 - a0) * i as f32 / 8.0;
-                        (cx + r * a.cos(), cy + r * a.sin())
-                    })
-                    .collect()
-            };
-            v.extend(arc_pts(8.75, 11.0, 1.25, PI, 0.0));
-            v.extend(arc_pts(7.75, 3.5, 2.25, 0.0, -PI));
-            v.extend(arc_pts(7.75, 12.0, 2.25, PI, 0.0));
-            v.push((10.0, 10.5));
-            let (s45, c45) = (PI / 4.0).sin_cos();
-            let pts: Vec<Pos2> = v
-                .into_iter()
-                .map(|(x, y)| {
-                    let (dx, dy) = (x - 8.0, y - 8.0);
-                    pt(8.0 + dx * c45 - dy * s45, 8.0 + dx * s45 + dy * c45)
-                })
-                .collect();
-            line(&pts);
-        }
-        Icon::Check => {
-            line(&[pt(3.0, 8.5), pt(6.5, 12.0), pt(13.0, 4.5)]);
-        }
-        Icon::Close => {
-            line(&[pt(4.0, 4.0), pt(12.0, 12.0)]);
-            line(&[pt(12.0, 4.0), pt(4.0, 12.0)]);
-        }
         Icon::Library => {
             for x in [3.0, 6.5] {
                 painter.rect_stroke(
@@ -679,18 +608,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 start + vec2(3.0 * u, 0.3 * u),
             ]);
         }
-        Icon::Export => {
-            line(&[
-                pt(5.0, 6.5),
-                pt(3.5, 6.5),
-                pt(3.5, 14.0),
-                pt(12.5, 14.0),
-                pt(12.5, 6.5),
-                pt(11.0, 6.5),
-            ]);
-            line(&[pt(8.0, 10.0), pt(8.0, 1.8)]);
-            line(&[pt(5.5, 4.3), pt(8.0, 1.8), pt(10.5, 4.3)]);
-        }
     }
 }
 
@@ -723,11 +640,14 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, size: f32, selected: bool) -> 
             p.primary_text
         } else if !enabled {
             p.tertiary
-        } else {
+        } else if resp.hovered() {
             p.text
+        } else {
+            p.icon
         };
-        let inset = (size * 0.22).round();
-        paint_icon(ui.painter(), rect.shrink(inset), icon, color);
+        let glyph_side = (size * 0.62).min(TOOL_GLYPH);
+        let glyph = Rect::from_center_size(rect.center(), Vec2::splat(glyph_side));
+        paint_icon(ui.painter(), glyph, icon, color);
     }
     resp
 }
