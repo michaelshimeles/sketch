@@ -17,6 +17,7 @@ mod picker;
 mod tokens;
 
 const LABEL_W: f32 = 64.0;
+const FIELD_PADDING: egui::Margin = egui::Margin::symmetric(6, 3);
 
 /// Apply a property edit as a coalesced transaction keyed by field + selection.
 pub fn apply(ed: &mut Editor, field: &str, ids: &[NodeId], f: impl Fn(&mut Node)) {
@@ -88,7 +89,7 @@ fn num_field(
 ) -> Option<f64> {
     let mut v = value;
     let r = ui.add_sized(
-        egui::vec2(width, 20.0),
+        egui::vec2(width, theme::COMPACT_ROW_HEIGHT),
         egui::DragValue::new(&mut v)
             .speed(speed)
             .range(range)
@@ -169,7 +170,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
+            let spacing = ui.spacing_mut();
+            spacing.item_spacing.y = 5.0;
+            spacing.button_padding = FIELD_PADDING.sum() * 0.5;
             let ids = ed.top_selection();
             if ids.is_empty() {
                 page_section(ui, ed, st.light_canvas);
@@ -502,10 +505,16 @@ fn nothing_selected(ui: &mut Ui, ed: &mut Editor) {
     separator(ui);
     ui.label(title_text("Pencil"));
     row(ui, "Width", |ui| {
-        ui.add(egui::Slider::new(&mut ed.ink_width, 0.5..=24.0))
+        ui.add(
+            egui::Slider::new(&mut ed.ink_width, 0.5..=24.0)
+                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.65 }),
+        )
     });
     row(ui, "Smoothing", |ui| {
-        ui.add(egui::Slider::new(&mut ed.ink_smoothing, 0.0..=1.0))
+        ui.add(
+            egui::Slider::new(&mut ed.ink_smoothing, 0.0..=1.0)
+                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.65 }),
+        )
     });
     row(ui, "Color", |ui| {
         let mut c = c32(ed.ink_color);
@@ -545,6 +554,8 @@ fn page_section(ui: &mut Ui, ed: &mut Editor, light_canvas: bool) {
         let field = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .id(draft.with("field"))
+                .margin(FIELD_PADDING)
+                .min_size(egui::vec2(0.0, theme::COMPACT_ROW_HEIGHT))
                 .font(egui::TextStyle::Monospace)
                 .desired_width(64.0),
         );
@@ -1104,6 +1115,7 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         let r = ui.add(
             egui::TextEdit::multiline(&mut t)
                 .desired_rows(2)
+                .margin(FIELD_PADDING)
                 .desired_width(f32::INFINITY),
         );
         if r.changed() {
@@ -1373,7 +1385,7 @@ fn layer(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         }
         let mut op = first.style.opacity * 100.0;
         let r = ui.add_sized(
-            egui::vec2(70.0, 20.0),
+            egui::vec2(70.0, theme::COMPACT_ROW_HEIGHT),
             egui::DragValue::new(&mut op)
                 .range(0.0..=100.0)
                 .suffix("%")
