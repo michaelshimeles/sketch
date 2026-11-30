@@ -247,6 +247,8 @@ pub struct Editor {
     /// Pages of the open project; the active one's content is `doc`/`history`/`camera`.
     pub pages: Vec<PageSlot>,
     pub active_page: usize,
+    /// While `with_page` runs: the page whose document and history are in the active slot.
+    slot_page: Option<usize>,
     /// Page list or names changed (not tracked by undo history).
     pub meta_dirty: bool,
     /// Auto-layout frames not re-laid out while a child is being dragged inside them.
@@ -323,6 +325,7 @@ impl Editor {
             pending_fit: false,
             pages: vec![PageSlot::new(&name)],
             active_page: 0,
+            slot_page: None,
             meta_dirty: false,
             layout_suspended: Vec::new(),
             pen: None,
@@ -397,9 +400,11 @@ impl Editor {
         self.cancel_gesture();
         self.end_text_edit();
         self.commit();
+        let name = self.doc.name.clone();
         if let Some(l) = self.history.undo(&mut self.doc) {
             self.status = format!("Undo {l}");
         }
+        self.sync_page_name(&name);
         self.after_history();
     }
 
@@ -407,9 +412,11 @@ impl Editor {
         self.cancel_gesture();
         self.end_text_edit();
         self.commit();
+        let name = self.doc.name.clone();
         if let Some(l) = self.history.redo(&mut self.doc) {
             self.status = format!("Redo {l}");
         }
+        self.sync_page_name(&name);
         self.after_history();
     }
 
@@ -417,6 +424,19 @@ impl Editor {
         self.revision += 1;
         self.doc_stamp = next_stamp();
         self.selection.retain(|id| self.doc.nodes.contains_key(id));
+    }
+
+    /// After undo or redo: a step that renamed the page restored the document's name, and
+    /// the page list follows it. Inside `with_page` that is the page being edited, not the
+    /// one on screen.
+    fn sync_page_name(&mut self, before: &str) {
+        let i = self.slot_page.unwrap_or(self.active_page);
+        if self.doc.name != before
+            && let Some(p) = self.pages.get_mut(i)
+        {
+            p.name = self.doc.name.clone();
+            self.meta_dirty = true;
+        }
     }
 
     /// A pointer gesture (drag, draw, resize...) is in progress.

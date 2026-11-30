@@ -315,3 +315,61 @@ fn m2_pages_panel_screenshot() {
         )) > 500
     );
 }
+
+#[test]
+fn renaming_a_page_can_be_undone() {
+    let mut ed = editor(1000.0, 700.0);
+    let p2 = ed.add_page();
+    let original = ed.page_name().to_string();
+
+    // The Design panel renames on every keystroke; typing a name is one undo step.
+    for name in ["D", "De", "Des", "Design"] {
+        ed.rename_page(p2, name);
+    }
+    assert_eq!(ed.pages[p2].name, "Design");
+    assert_eq!(ed.history.undo_labels().last(), Some("Rename page"));
+    ed.meta_dirty = false;
+    ed.undo();
+    assert_eq!(ed.page_name(), original);
+    assert_eq!(ed.pages[p2].name, original);
+    assert_eq!(ed.doc.name, original);
+    assert!(ed.meta_dirty, "the page list is saved again");
+    ed.redo();
+    assert_eq!(ed.pages[p2].name, "Design");
+    assert_eq!(ed.doc.name, "Design");
+
+    // Renaming another page (from the pages list) lands in that page's own history.
+    ed.rename_page(0, "Cover");
+    assert_eq!(ed.pages[0].name, "Cover");
+    assert_eq!(ed.active_page, p2);
+    ed.switch_page(0);
+    assert_eq!(ed.doc.name, "Cover");
+    ed.undo();
+    assert_eq!(ed.pages[0].name, "Page 1");
+    assert_eq!(ed.doc.name, "Page 1");
+    // The other page's rename is still in its own history.
+    ed.switch_page(p2);
+    assert_eq!(ed.pages[p2].name, "Design");
+}
+
+#[test]
+fn background_rename_undo_and_saves_stay_on_their_page() {
+    let mut ed = editor(1000.0, 700.0);
+    let p2 = ed.add_page();
+    let open = ed.pages[p2].name.clone();
+
+    // An agent undoes a rename on a page that isn't open (MCP `undo` with a pageId).
+    ed.rename_page(0, "Cover");
+    ed.with_page(0, |ed| ed.undo());
+    assert_eq!(ed.pages[0].name, "Page 1");
+    assert_eq!(ed.pages[p2].name, open, "the open page keeps its name");
+    ed.with_page(0, |ed| ed.redo());
+    assert_eq!(ed.pages[0].name, "Cover");
+    assert_eq!(ed.pages[p2].name, open);
+
+    // A save between two renames of a background page keeps them separate steps.
+    ed.mark_page_saved(0);
+    ed.rename_page(0, "Cover v2");
+    ed.with_page(0, |ed| ed.undo());
+    assert_eq!(ed.pages[0].name, "Cover");
+}
