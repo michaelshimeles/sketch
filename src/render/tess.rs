@@ -134,6 +134,16 @@ impl Tess {
         }
     }
 
+    /// A closed polygon filled with one color.
+    pub fn fill_polygon(&mut self, pts: &[V2], color: [f32; 4]) -> Mesh {
+        if pts.len() < 3 || color[3] <= 0.0 {
+            return Mesh::default();
+        }
+        self.fill_path(&VPath::polyline(pts, true), FillRule::NonZero, |p| {
+            Vertex::solid([p.x as f32, p.y as f32], color)
+        })
+    }
+
     fn fill_path(&mut self, path: &VPath, rule: FillRule, f: impl Fn(V2) -> Vertex) -> Mesh {
         let mut vb: VertexBuffers<Vertex, u32> = VertexBuffers::new();
         let _ = self.fill.tessellate_path(
