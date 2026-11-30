@@ -284,7 +284,7 @@ Acceptance:
 |---|---|---|
 | Shared model | `agent/inspector-layout` (`1fc6b85`) | done |
 | WP1 Filters | `agent/style-filters` | done (f1bcdb7) |
-| WP2 Effects | `agent/style-effects` | not started |
+| WP2 Effects | `agent/style-effects` | done (8551017) |
 | WP3 Guides | `agent/style-guides` | done (65101c1) |
 | WP4 Other styles | `agent/style-other` | done (d5be203) |
 | WP5 Panel polish | `agent/style-polish` | done (a7e785c) |

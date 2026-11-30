@@ -235,3 +235,39 @@ fn svg_export_writes_filter_chains() {
     assert!((c.red() as i32 - c.green() as i32).abs() < 4, "{c:?}");
     assert!(c.red() > 20 && c.red() < 120, "{c:?}");
 }
+
+/// Layer filters and Drop-mode shadows on one layer share one SVG `filter` attribute and one
+/// CSS `filter` value, blur first and drop-shadow last, as CSS orders them.
+#[test]
+fn layer_filters_and_drop_shadows_share_one_filter() {
+    use sketch_rs::model::{Shadow, ShadowMode};
+    let mut doc = page();
+    let id = add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(60.0, 60.0, 80.0, 80.0),
+        |s| {
+            s.fills = vec![Paint::solid(Color::rgb(255, 0, 0))];
+            s.filters = vec![flt(FilterKind::Blur, 4.0)];
+            s.shadow_mode = ShadowMode::Drop;
+            s.shadows = vec![Shadow::default()];
+        },
+    );
+    let out = svg::export(&doc, None, Some(Color::WHITE)).unwrap();
+    let g = out
+        .lines()
+        .find(|l| l.contains(&format!("id=\"n{}\"", id.0)))
+        .expect("layer group");
+    assert_eq!(g.matches(" filter=").count(), 1, "{g}");
+    let blur = out.find("<feGaussianBlur").expect("blur");
+    let drop = out.find("<feDropShadow").expect("drop shadow");
+    assert!(blur < drop, "blur runs before the drop shadow: {out}");
+    usvg::Tree::from_str(&out, &usvg::Options::default()).expect("valid svg");
+
+    let css = sketch_rs::mcp::css::computed(doc.get(id).unwrap(), None, true);
+    assert_eq!(
+        css["filter"],
+        "blur(4px) drop-shadow(0px 4px 8px rgba(0, 0, 0, 0.251))"
+    );
+    assert!(!css.contains_key("boxShadow"));
+}

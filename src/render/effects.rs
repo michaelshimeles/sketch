@@ -8,7 +8,11 @@ use super::draw::{self, rgba};
 use super::mesh::{Mesh, Vertex};
 use super::tess::{Piece, Tess};
 use crate::geom::{Rect, V2, v2};
-use crate::model::{Node, NodeKind, Shadow};
+use crate::model::{Document, FillRule, Node, NodeKind, Paint, Shadow, ShadowMode, StrokeAlign};
+use crate::vector::VPath;
+use i_overlay::core::fill_rule::FillRule as OvFill;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
 use std::f64::consts::PI;
 
 /// Ring count across a blur (each side of the edge counts half).
@@ -276,69 +280,146 @@ fn stitch(m: &mut Mesh, r0: &[V2], a0: f64, r1: &[V2], a1: f64, color: [f32; 4])
     }
 }
 
-/// How the inner shadow is confined to the shape.
-enum Clip {
-    /// Convex outline: clip triangles against its edges.
-    Convex(Contour),
-    /// Anything else: keep triangles whose center is inside (no partial clipping).
-    Inside(Vec<Vec<V2>>),
+// ---------------------------------------------------------------------------------- regions
+
+/// A polygon with an alpha attribute per vertex.
+type Poly = Vec<(V2, f64)>;
+
+/// Keep the part of a convex polygon on one side of a line (`inside`: behind the outward
+/// normal `nrm` at `a`), interpolating the alpha attribute.
+fn clip_side(poly: &Poly, a: V2, nrm: V2, inside: bool) -> Poly {
+    let sg = if inside { 1.0 } else { -1.0 };
+    let dist = |q: V2| sg * (q - a).dot(nrm);
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for k in 0..poly.len() {
+        let (p0, p1) = (poly[k], poly[(k + 1) % poly.len()]);
+        let (d0, d1) = (dist(p0.0), dist(p1.0));
+        if d0 <= 0.0 {
+            out.push(p0);
+        }
+        if (d0 <= 0.0) != (d1 <= 0.0) {
+            let t = d0 / (d0 - d1);
+            out.push((p0.0.lerp(p1.0, t), p0.1 + (p1.1 - p0.1) * t));
+        }
+    }
+    out
 }
 
-fn inside_even_odd(polys: &[Vec<V2>], q: V2) -> bool {
-    let mut inside = false;
-    for poly in polys {
-        let n = poly.len();
-        for i in 0..n {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-                inside = !inside;
+/// A convex polygon as edges (point, outward normal) plus its bounding box.
+struct Convex {
+    edges: Vec<(V2, V2)>,
+    lo: V2,
+    hi: V2,
+}
+
+impl Convex {
+    fn new(pts: &[V2]) -> Option<Convex> {
+        let n = pts.len();
+        if n < 3 {
+            return None;
+        }
+        let area: f64 = (0..n).map(|i| cross(pts[i], pts[(i + 1) % n])).sum();
+        if area.abs() < 1e-12 {
+            return None;
+        }
+        let sg = area.signum();
+        let edges = (0..n)
+            .filter_map(|i| {
+                let e = pts[(i + 1) % n] - pts[i];
+                (e.len() > 1e-12).then(|| (pts[i], v2(e.y, -e.x).normalized() * sg))
+            })
+            .collect();
+        let (mut lo, mut hi) = (pts[0], pts[0]);
+        for p in pts {
+            lo = v2(lo.x.min(p.x), lo.y.min(p.y));
+            hi = v2(hi.x.max(p.x), hi.y.max(p.y));
+        }
+        Some(Convex { edges, lo, hi })
+    }
+
+    fn misses(&self, poly: &Poly) -> bool {
+        poly.iter().all(|(q, _)| q.x < self.lo.x)
+            || poly.iter().all(|(q, _)| q.x > self.hi.x)
+            || poly.iter().all(|(q, _)| q.y < self.lo.y)
+            || poly.iter().all(|(q, _)| q.y > self.hi.y)
+    }
+
+    fn intersect(&self, poly: Poly) -> Poly {
+        let mut poly = poly;
+        for (a, nrm) in &self.edges {
+            if poly.is_empty() {
+                break;
+            }
+            if poly.iter().all(|(q, _)| (*q - *a).dot(*nrm) <= 1e-9) {
+                continue;
+            }
+            poly = clip_side(&poly, *a, *nrm, true);
+        }
+        poly
+    }
+
+    /// `poly` minus this polygon, as convex pieces.
+    fn subtract(&self, poly: Poly) -> Vec<Poly> {
+        if self.misses(&poly)
+            || self
+                .edges
+                .iter()
+                .any(|(a, nrm)| poly.iter().all(|(q, _)| (*q - *a).dot(*nrm) >= -1e-9))
+        {
+            return vec![poly];
+        }
+        let mut out = Vec::new();
+        let mut rem = poly;
+        for (a, nrm) in &self.edges {
+            let o = clip_side(&rem, *a, *nrm, false);
+            if o.len() >= 3 {
+                out.push(o);
+            }
+            rem = clip_side(&rem, *a, *nrm, true);
+            if rem.len() < 3 {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// The inside of a shape, as one convex polygon or a set of triangles.
+enum Region {
+    One(Convex),
+    Many(Vec<Convex>),
+}
+
+impl Region {
+    fn intersect(&self, tri: Poly) -> Vec<Poly> {
+        match self {
+            Region::One(c) => vec![c.intersect(tri)],
+            Region::Many(cs) => cs
+                .iter()
+                .filter(|c| !c.misses(&tri))
+                .map(|c| c.intersect(tri.clone()))
+                .collect(),
+        }
+    }
+
+    fn subtract(&self, tri: Poly) -> Vec<Poly> {
+        match self {
+            Region::One(c) => c.subtract(tri),
+            Region::Many(cs) => {
+                let mut frags = vec![tri];
+                for c in cs {
+                    frags = frags
+                        .into_iter()
+                        .flat_map(|f| if c.misses(&f) { vec![f] } else { c.subtract(f) })
+                        .collect();
+                }
+                frags
             }
         }
     }
-    inside
 }
 
-/// Sutherland-Hodgman against a convex contour, interpolating the alpha attribute.
-fn clip_convex(c: &Contour, tri: [(V2, f64); 3]) -> Vec<(V2, f64)> {
-    let mut poly: Vec<(V2, f64)> = tri.to_vec();
-    for slot in &c.slots {
-        if poly.is_empty() {
-            break;
-        }
-        let (a, nrm) = (slot.p, slot.nb);
-        let dist = |q: V2| (q - a).dot(nrm);
-        if poly.iter().all(|(q, _)| dist(*q) <= 1e-9) {
-            continue;
-        }
-        let mut out = Vec::with_capacity(poly.len() + 2);
-        for k in 0..poly.len() {
-            let (p0, p1) = (poly[k], poly[(k + 1) % poly.len()]);
-            let (d0, d1) = (dist(p0.0), dist(p1.0));
-            if d0 <= 0.0 {
-                out.push(p0);
-            }
-            if (d0 <= 0.0) != (d1 <= 0.0) {
-                let t = d0 / (d0 - d1);
-                out.push((p0.0.lerp(p1.0, t), p0.1 + (p1.1 - p0.1) * t));
-            }
-        }
-        poly = out;
-    }
-    poly
-}
-
-fn emit_clipped(m: &mut Mesh, clip: &Clip, tri: [(V2, f64); 3], color: [f32; 4]) {
-    let poly = match clip {
-        Clip::Convex(c) => clip_convex(c, tri),
-        Clip::Inside(polys) => {
-            let ctr = (tri[0].0 + tri[1].0 + tri[2].0) / 3.0;
-            if inside_even_odd(polys, ctr) {
-                tri.to_vec()
-            } else {
-                return;
-            }
-        }
-    };
+fn emit_poly(m: &mut Mesh, poly: &Poly, color: [f32; 4]) {
     if poly.len() < 3 {
         return;
     }
@@ -350,120 +431,307 @@ fn emit_clipped(m: &mut Mesh, clip: &Clip, tri: [(V2, f64); 3], color: [f32; 4])
     }
 }
 
+fn inside_poly(poly: &[V2], q: V2) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Distance from a polygon's area centroid to its edge (the room the ramp has to shrink).
+fn part_radius(pts: &[V2]) -> f64 {
+    let n = pts.len();
+    let (mut a2, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let (p, q) = (pts[i], pts[(i + 1) % n]);
+        let w = cross(p, q);
+        a2 += w;
+        cx += (p.x + q.x) * w;
+        cy += (p.y + q.y) * w;
+    }
+    if a2.abs() < 1e-12 {
+        return 0.5;
+    }
+    let c = v2(cx / (3.0 * a2), cy / (3.0 * a2));
+    if !inside_poly(pts, c) {
+        return 0.5;
+    }
+    (0..n)
+        .map(|i| crate::vector::seg_dist(pts[i], pts[(i + 1) % n], c))
+        .fold(f64::INFINITY, f64::min)
+        .max(0.5)
+}
+
+/// Merge polygons into outlines with holes: each shape is its outer contour then its holes.
+fn simplify(polys: &[Vec<V2>], rule: OvFill) -> Vec<Vec<Vec<V2>>> {
+    let subj: Vec<Vec<[f64; 2]>> = polys
+        .iter()
+        .filter(|p| p.len() >= 3)
+        .map(|p| p.iter().map(|q| [q.x, q.y]).collect())
+        .collect();
+    let clip: Vec<Vec<[f64; 2]>> = Vec::new();
+    subj.overlay(&clip, OverlayRule::Union, rule)
+        .into_iter()
+        .map(|s| {
+            s.into_iter()
+                .map(|c| c.iter().map(|q| v2(q[0], q[1])).collect())
+                .collect()
+        })
+        .collect()
+}
+
+fn flat_polys(path: &VPath, tol: f64) -> Vec<Vec<V2>> {
+    path.flatten(tol)
+        .into_iter()
+        .filter(|p| p.closed && p.pts.len() >= 3)
+        .map(|p| p.pts)
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------- shadows
 
+struct Part {
+    c: Contour,
+    hole: bool,
+    /// Room the ramp has to shrink into.
+    rad: f64,
+    shape: usize,
+}
+
+/// One ramp ring: the contour and the alpha it is painted with.
+type Ring = (Vec<V2>, f64);
+
 struct Geo {
-    contours: Vec<Contour>,
-    /// Flattened outline polygons, for clipping.
+    parts: Vec<Part>,
+    /// Every contour of every shape, for even-odd fills and clipping.
     polys: Vec<Vec<V2>>,
-    inradius: f64,
+    shapes: usize,
 }
 
 impl Geo {
-    fn new(n: &Node, wr: Rect, tol: f64) -> Option<Geo> {
-        let path = draw::shape_path(n, wr)?;
-        let polys: Vec<Vec<V2>> = path
-            .flatten(tol)
-            .into_iter()
-            .filter(|p| p.closed && p.pts.len() >= 3)
-            .map(|p| p.pts)
-            .collect();
-        let contours: Vec<Contour> = polys.iter().filter_map(|p| Contour::new(p)).collect();
-        if contours.is_empty() {
-            return None;
-        }
-        let inradius = match n.kind {
-            NodeKind::Frame { .. } | NodeKind::Rect | NodeKind::Ellipse => wr.w.min(wr.h) * 0.5,
-            _ => {
-                // Distance from the box center to the outline, or ~0 when it is outside.
-                let c = wr.center();
-                if inside_even_odd(&polys, c) {
-                    polys
-                        .iter()
-                        .flat_map(|p| (0..p.len()).map(move |i| (p[i], p[(i + 1) % p.len()])))
-                        .map(|(a, b)| crate::vector::seg_dist(a, b, c))
-                        .fold(f64::INFINITY, f64::min)
-                } else {
-                    0.5
-                }
+    /// `rect_rad` is the exact inradius for a lone box or ellipse.
+    fn from_shapes(shapes: Vec<Vec<Vec<V2>>>, rect_rad: Option<f64>) -> Option<Geo> {
+        let mut parts = Vec::new();
+        let mut polys = Vec::new();
+        let count = shapes.len();
+        for (si, sh) in shapes.into_iter().enumerate() {
+            for (ci, pts) in sh.into_iter().enumerate() {
+                let Some(c) = Contour::new(&pts) else {
+                    continue;
+                };
+                let rad = match rect_rad {
+                    Some(r) if count == 1 && ci == 0 => r,
+                    _ => part_radius(&pts),
+                };
+                parts.push(Part {
+                    c,
+                    hole: ci > 0,
+                    rad: rad.max(0.5),
+                    shape: si,
+                });
+                polys.push(pts);
             }
-        };
-        Some(Geo {
-            contours,
+        }
+        (!parts.is_empty()).then_some(Geo {
+            parts,
             polys,
-            inradius: inradius.max(0.5),
+            shapes: count,
         })
     }
 
-    fn outer(&self, tess: &mut Tess, sh: &Shadow, color: [f32; 4]) -> Mesh {
-        let mut m = Mesh::default();
+    fn region(&self, tess: &mut Tess) -> Region {
+        if self.parts.len() == 1
+            && !self.parts[0].hole
+            && self.parts[0].c.is_convex()
+            && let Some(c) = Convex::new(
+                &self.parts[0]
+                    .c
+                    .slots
+                    .iter()
+                    .map(|s| s.p)
+                    .collect::<Vec<_>>(),
+            )
+        {
+            return Region::One(c);
+        }
+        let m = tess.fill_contours(&self.polys, [0.0, 0.0, 0.0, 1.0]);
+        let tri = m.indices.as_chunks::<3>().0.iter().filter_map(|t| {
+            let p = |i: u32| {
+                let v = m.vertices[i as usize].pos;
+                v2(v[0] as f64, v[1] as f64)
+            };
+            Convex::new(&[p(t[0]), p(t[1]), p(t[2])])
+        });
+        Region::Many(tri.collect())
+    }
+
+    fn steps(&self, blur: f64) -> usize {
+        if blur < 2.0 {
+            return 4;
+        }
+        let pts: usize = self.parts.iter().map(|p| p.c.slots.len()).sum();
+        RING_STEPS.min((24_000 / pts.max(1)).max(4))
+    }
+
+    /// The ramp of one part for an outer shadow: from the solid core (index 0) out to
+    /// nothing. Holes ramp the other way, into the hole.
+    fn outer_rings(&self, p: &Part, sh: &Shadow, spread: f64, steps: usize) -> Option<Vec<Ring>> {
         let blur = sh.blur.max(MIN_BLUR);
         let v = v2(sh.x, sh.y);
-        let h = self.inradius + sh.spread;
-        if h <= 0.0 {
-            return m;
+        let h = p.rad + spread;
+        if !p.hole && h <= 0.0 {
+            return None;
         }
-        let amp = thin_amp(h, blur);
-        let steps = if blur < 2.0 { 4 } else { RING_STEPS };
-        let lim = -self.inradius * 0.98;
-        for c in &self.contours {
-            let rings: Vec<(Vec<V2>, f64)> = (0..=steps)
+        let amp = if p.hole { 1.0 } else { thin_amp(h, blur) };
+        let lim = -p.rad * 0.98;
+        Some(
+            (0..=steps)
                 .map(|k| {
                     let s = -1.0 + 2.0 * k as f64 / steps as f64;
-                    let d = (sh.spread + s * blur).max(lim);
-                    let ring: Vec<V2> = c.ring(d).into_iter().map(|p| p + v).collect();
-                    (ring, amp * profile(d - sh.spread, blur))
+                    let raw = spread + s * blur;
+                    let x = (if p.hole { -raw } else { raw }).max(lim);
+                    let d = if p.hole { -x } else { x };
+                    let ring: Vec<V2> = p.c.ring(x).into_iter().map(|q| q + v).collect();
+                    (ring, amp * profile(d - spread, blur))
                 })
-                .collect();
-            let (core, a) = &rings[0];
-            m.append(
-                &tess.fill_polygon(core, [color[0], color[1], color[2], color[3] * *a as f32]),
+                .collect(),
+        )
+    }
+
+    fn outer(
+        &self,
+        tess: &mut Tess,
+        sh: &Shadow,
+        color: [f32; 4],
+        spread: f64,
+        cutout: Option<&Region>,
+    ) -> Mesh {
+        let mut m = Mesh::default();
+        let blur = sh.blur.max(MIN_BLUR);
+        let steps = self.steps(blur);
+        let ramps: Vec<Option<Vec<Ring>>> = self
+            .parts
+            .iter()
+            .map(|p| self.outer_rings(p, sh, spread, steps))
+            .collect();
+        let add_tri = |m: &mut Mesh, tri: Poly| match cutout {
+            Some(r) => {
+                for f in r.subtract(tri) {
+                    emit_poly(m, &f, color);
+                }
+            }
+            None => emit_poly(m, &tri, color),
+        };
+        // Solid cores, one fill per shape (outer ring minus its holes).
+        for si in 0..self.shapes {
+            let mut core = Vec::new();
+            let mut alpha = 0.0;
+            for (p, r) in self.parts.iter().zip(&ramps) {
+                if p.shape != si {
+                    continue;
+                }
+                if let Some(r) = r {
+                    core.push(r[0].0.clone());
+                    if !p.hole {
+                        alpha = r[0].1;
+                    }
+                }
+            }
+            let cm = tess.fill_contours(
+                &core,
+                [color[0], color[1], color[2], color[3] * alpha as f32],
             );
-            for w in rings.windows(2) {
-                stitch(&mut m, &w[0].0, w[0].1, &w[1].0, w[1].1, color);
+            if cutout.is_none() {
+                m.append(&cm);
+            } else {
+                for t in cm.indices.as_chunks::<3>().0.iter() {
+                    let tri: Poly = t
+                        .iter()
+                        .map(|i| {
+                            let v = cm.vertices[*i as usize];
+                            (v2(v.pos[0] as f64, v.pos[1] as f64), 1.0)
+                        })
+                        .collect();
+                    // The core alpha is already in the color.
+                    let mut tm = Mesh::default();
+                    for f in match cutout {
+                        Some(r) => r.subtract(tri),
+                        None => vec![],
+                    } {
+                        emit_poly(
+                            &mut tm,
+                            &f,
+                            [color[0], color[1], color[2], color[3] * alpha as f32],
+                        );
+                    }
+                    m.append(&tm);
+                }
+            }
+        }
+        for r in ramps.iter().flatten() {
+            for w in r.windows(2) {
+                if cutout.is_none() {
+                    stitch(&mut m, &w[0].0, w[0].1, &w[1].0, w[1].1, color);
+                    continue;
+                }
+                let (r0, a0, r1, a1) = (&w[0].0, w[0].1, &w[1].0, w[1].1);
+                let n = r0.len();
+                if n < 3 || r1.len() != n {
+                    continue;
+                }
+                for i in 0..n {
+                    let j = (i + 1) % n;
+                    add_tri(&mut m, vec![(r0[i], a0), (r0[j], a0), (r1[j], a1)]);
+                    add_tri(&mut m, vec![(r0[i], a0), (r1[j], a1), (r1[i], a1)]);
+                }
             }
         }
         m
     }
 
-    fn inner(&self, sh: &Shadow, color: [f32; 4]) -> Mesh {
-        let mut m = Mesh::default();
+    /// Inner-shadow ramp for one part: from unshadowed (index 0) to fully shadowed beyond.
+    fn inner_rings(&self, p: &Part, sh: &Shadow, steps: usize) -> Vec<Ring> {
         let blur = sh.blur.max(MIN_BLUR);
         let v = v2(sh.x, sh.y);
-        let h = self.inradius - sh.spread;
-        if h <= 0.0 {
+        let h = p.rad - sh.spread;
+        let amp = if p.hole { 1.0 } else { thin_amp(h, blur) };
+        let lim = -p.rad * 0.98;
+        let mut rings: Vec<Ring> = (0..=steps)
+            .map(|k| {
+                let s = -1.0 + 2.0 * k as f64 / steps as f64;
+                let raw = -sh.spread + s * blur;
+                let x = (if p.hole { -raw } else { raw }).max(lim);
+                let d = if p.hole { -x } else { x };
+                let ring: Vec<V2> = p.c.ring(x).into_iter().map(|q| q + v).collect();
+                (ring, 1.0 - amp * profile(d + sh.spread, blur))
+            })
+            .collect();
+        // Past the last ring everything is fully shadowed, out beyond the shape.
+        let far = (v.len() + 1.0).max(blur - sh.spread + 1.0);
+        let x = if p.hole { -far } else { far }.max(lim);
+        rings.push((p.c.ring(x).into_iter().map(|q| q + v).collect(), 1.0));
+        rings
+    }
+
+    fn inner(&self, tess: &mut Tess, sh: &Shadow, color: [f32; 4], region: &Region) -> Mesh {
+        let mut m = Mesh::default();
+        let blur = sh.blur.max(MIN_BLUR);
+        if self
+            .parts
+            .iter()
+            .any(|p| !p.hole && p.rad - sh.spread <= 0.0)
+        {
             // The shifted shape has vanished: everything inside is shadow.
-            for c in &self.contours {
-                let ring = c.ring(0.0);
-                let base = m.vertices.len() as u32;
-                m.vertices.extend(ring.iter().map(|p| vtx(*p, color, 1.0)));
-                for k in 1..ring.len() as u32 - 1 {
-                    m.indices.extend([base, base + k, base + k + 1]);
-                }
-            }
-            return m;
+            return tess.fill_contours(&self.polys, color);
         }
-        let amp = thin_amp(h, blur);
-        let steps = if blur < 2.0 { 4 } else { RING_STEPS };
-        let lim = -self.inradius * 0.98;
-        let convex = self.contours.len() == 1 && self.contours[0].is_convex();
-        for c in &self.contours {
-            let clip = if convex {
-                Clip::Convex(Contour::new(&c.ring(0.0)).unwrap())
-            } else {
-                Clip::Inside(self.polys.clone())
-            };
-            let mut rings: Vec<(Vec<V2>, f64)> = (0..=steps)
-                .map(|k| {
-                    let s = -1.0 + 2.0 * k as f64 / steps as f64;
-                    let d = (-sh.spread + s * blur).max(lim);
-                    let ring: Vec<V2> = c.ring(d).into_iter().map(|p| p + v).collect();
-                    (ring, 1.0 - amp * profile(d + sh.spread, blur))
-                })
-                .collect();
-            // Past the last ring everything is fully shadowed, out beyond the shape.
-            let far = (v.len() + 1.0).max(blur - sh.spread + 1.0);
-            rings.push((c.ring(far).into_iter().map(|p| p + v).collect(), 1.0));
+        let steps = self.steps(blur);
+        for p in &self.parts {
+            let rings = self.inner_rings(p, sh, steps);
             for w in rings.windows(2) {
                 let (r0, a0, r1, a1) = (&w[0].0, w[0].1, &w[1].0, w[1].1);
                 let n = r0.len();
@@ -472,9 +740,15 @@ impl Geo {
                 }
                 for i in 0..n {
                     let j = (i + 1) % n;
-                    let (p00, p01, p10, p11) = (r0[i], r0[j], r1[i], r1[j]);
-                    emit_clipped(&mut m, &clip, [(p00, a0), (p01, a0), (p11, a1)], color);
-                    emit_clipped(&mut m, &clip, [(p00, a0), (p11, a1), (p10, a1)], color);
+                    let quads = [
+                        vec![(r0[i], a0), (r0[j], a0), (r1[j], a1)],
+                        vec![(r0[i], a0), (r1[j], a1), (r1[i], a1)],
+                    ];
+                    for tri in quads {
+                        for f in region.intersect(tri) {
+                            emit_poly(&mut m, &f, color);
+                        }
+                    }
                 }
             }
         }
@@ -482,8 +756,223 @@ impl Geo {
     }
 }
 
-fn shadowable(n: &Node) -> bool {
-    draw::is_area(n) && !matches!(n.kind, NodeKind::Sticky { .. })
+/// Geometry a box shadow is cast from: the node's shape, or its box for text and groups.
+fn box_geo(n: &Node, wr: Rect, tol: f64) -> Option<Geo> {
+    let path = draw::shadow_path(n, wr)?;
+    let rule = match n.kind {
+        NodeKind::Path {
+            fill_rule: FillRule::EvenOdd,
+            ..
+        } => OvFill::EvenOdd,
+        _ => OvFill::NonZero,
+    };
+    let shapes = simplify(&flat_polys(&path, tol), rule);
+    let rect_rad = matches!(
+        n.kind,
+        NodeKind::Frame { .. } | NodeKind::Rect | NodeKind::Ellipse
+    )
+    .then(|| wr.w.min(wr.h) * 0.5);
+    Geo::from_shapes(shapes, rect_rad)
+}
+
+fn has_fill(n: &Node) -> bool {
+    n.style.fills.iter().any(|p| match p {
+        Paint::Solid { color } => color.a > 0,
+        _ => true,
+    })
+}
+
+/// Glyph outlines and shape areas a node draws, merged into oriented contours.
+fn own_content(n: &Node, wr: Rect, tol: f64, out: &mut Vec<Vec<V2>>) {
+    let mut polys: Vec<Vec<V2>> = Vec::new();
+    let mut rule = OvFill::NonZero;
+    if n.kind.text().is_some()
+        && let Some(l) = crate::text::layout_node(n)
+    {
+        let o = wr.min() + crate::text::text_offset(n);
+        for g in &l.glyphs {
+            let p = crate::text::glyph_path(g.face, g.gid, o + v2(g.x, g.baseline), g.size);
+            polys.extend(flat_polys(&p, tol));
+        }
+    }
+    match &n.kind {
+        NodeKind::Group | NodeKind::Text { .. } | NodeKind::Line { .. } => {}
+        NodeKind::Connector { .. } => {}
+        NodeKind::Stroke { .. } => {
+            if let Some(p) = draw::shape_path(n, wr) {
+                polys.extend(flat_polys(&p, tol));
+            }
+        }
+        NodeKind::Sticky { .. } => {
+            if let Some(p) = draw::shape_path(n, wr) {
+                polys.extend(flat_polys(&p, tol));
+            }
+        }
+        _ if draw::is_area(n) => {
+            if matches!(
+                n.kind,
+                NodeKind::Path {
+                    fill_rule: FillRule::EvenOdd,
+                    ..
+                }
+            ) {
+                rule = OvFill::EvenOdd;
+            }
+            let w = n.style.stroke_width;
+            let stroked = n.style.stroke.is_some_and(|c| c.a > 0) && w > 0.0;
+            let filled = has_fill(n);
+            if stroked {
+                let (d_out, d_in) = match n.style.stroke_align {
+                    StrokeAlign::Inside => (0.0, -w),
+                    StrokeAlign::Center => (w * 0.5, -w * 0.5),
+                    StrokeAlign::Outside => (w, 0.0),
+                };
+                if let Some(o) = draw::offset_shape(n, wr, d_out) {
+                    polys.extend(flat_polys(&o, tol));
+                }
+                if !filled && let Some(i) = draw::offset_shape(n, wr, d_in) {
+                    // The inside of the border is empty: a hole.
+                    let mut hole = flat_polys(&i, tol);
+                    hole.iter_mut().for_each(|h| h.reverse());
+                    polys.extend(hole);
+                }
+            } else if filled && let Some(p) = draw::shape_path(n, wr) {
+                polys.extend(flat_polys(&p, tol));
+            }
+        }
+        _ => {}
+    }
+    for s in simplify(&polys, rule) {
+        out.extend(s);
+    }
+}
+
+fn content_polys(doc: Option<&Document>, n: &Node, wr: Rect, tol: f64, out: &mut Vec<Vec<V2>>) {
+    own_content(n, wr, tol, out);
+    let Some(doc) = doc else { return };
+    for c in &n.children {
+        if let Some(ch) = doc.get(*c).filter(|c| c.visible) {
+            content_polys(Some(doc), ch, ch.rect.translate(wr.min()), tol, out);
+        }
+    }
+}
+
+/// Geometry a drop shadow is cast from: everything the node draws, children included.
+fn drop_geo(doc: Option<&Document>, n: &Node, wr: Rect, tol: f64) -> Option<Geo> {
+    let mut all = Vec::new();
+    content_polys(doc, n, wr, tol, &mut all);
+    Geo::from_shapes(simplify(&all, OvFill::NonZero), None)
+}
+
+/// How opaque the drawn content is: a drop shadow follows the alpha it casts from.
+fn drop_alpha(n: &Node) -> f64 {
+    if !n.children.is_empty() || n.style.fills.is_empty() {
+        return 1.0;
+    }
+    n.style
+        .fills
+        .iter()
+        .map(|p| match p {
+            Paint::Solid { color } => color.a as f64 / 255.0,
+            _ => 1.0,
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Whether anything visible casts or receives a shadow on this node.
+pub fn has_shadows(n: &Node) -> bool {
+    n.style.shadows.iter().any(|s| s.visible && s.color.a > 0)
+}
+
+/// Descendants a drop shadow depends on, for cache invalidation.
+pub fn drop_deps(doc: &Document, n: &Node) -> Vec<Node> {
+    let mut out = Vec::new();
+    if n.style.shadow_mode == ShadowMode::Drop && has_shadows(n) {
+        let mut stack = n.children.clone();
+        while let Some(id) = stack.pop() {
+            if let Some(c) = doc.get(id) {
+                out.push(c.clone());
+                stack.extend(c.children.iter().copied());
+            }
+        }
+    }
+    out
+}
+
+/// All the triangles for one node: outer shadows, fills, inner shadows, then strokes and
+/// outline, in paint order.
+pub fn node_pieces(tess: &mut Tess, n: &Node, wr: Rect, opacity: f64) -> Vec<Piece> {
+    node_pieces_in(tess, None, n, wr, opacity)
+}
+
+/// Like `node_pieces`, with the document so a drop shadow can follow the node's children.
+pub fn node_pieces_in(
+    tess: &mut Tess,
+    doc: Option<&Document>,
+    n: &Node,
+    wr: Rect,
+    opacity: f64,
+) -> Vec<Piece> {
+    let d = draw::node_draw(n, wr, opacity);
+    let shadows: Vec<&Shadow> = n
+        .style
+        .shadows
+        .iter()
+        .filter(|s| s.visible && s.color.a > 0)
+        .collect();
+    if shadows.is_empty() {
+        return tess.ops(&d.ops);
+    }
+    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    let has_inner = shadows.iter().any(|s| s.inset);
+    let has_outer = shadows.iter().any(|s| !s.inset);
+    let box_geo = (has_inner || (has_outer && !drop))
+        .then(|| box_geo(n, wr, tess.tol))
+        .flatten();
+    let drop_geo = (has_outer && drop)
+        .then(|| drop_geo(doc, n, wr, tess.tol))
+        .flatten();
+    let region = box_geo.as_ref().map(|g| g.region(tess));
+    let mut out: Vec<Piece> = Vec::new();
+    let add = |out: &mut Vec<Piece>, mesh: Mesh| {
+        if !mesh.is_empty() {
+            push_piece(out, Piece { image: None, mesh });
+        }
+    };
+    // The first shadow in the list is on top, so draw from the end.
+    for sh in shadows.iter().rev().filter(|s| !s.inset) {
+        if drop {
+            if let Some(g) = &drop_geo {
+                let c = rgba(sh.color, opacity * drop_alpha(n));
+                add(&mut out, g.outer(tess, sh, c, 0.0, None));
+            }
+        } else if let (Some(g), Some(r)) = (&box_geo, &region) {
+            add(
+                &mut out,
+                g.outer(tess, sh, rgba(sh.color, opacity), sh.spread, Some(r)),
+            );
+        }
+    }
+    for p in tess.ops(&d.ops[..d.fills_end]) {
+        push_piece(&mut out, p);
+    }
+    for sh in shadows.iter().rev().filter(|s| s.inset) {
+        if let (Some(g), Some(r)) = (&box_geo, &region) {
+            add(&mut out, g.inner(tess, sh, rgba(sh.color, opacity), r));
+        }
+    }
+    for p in tess.ops(&d.ops[d.fills_end..]) {
+        push_piece(&mut out, p);
+    }
+    out
+}
+
+/// A frame's outline, which paints above its children.
+pub fn outline_pieces(tess: &mut Tess, n: &Node, wr: Rect, opacity: f64) -> Vec<Piece> {
+    if !draw::outline_after_children(n) {
+        return Vec::new();
+    }
+    tess.ops(&draw::outline_draw(n, wr, opacity))
 }
 
 fn push_piece(out: &mut Vec<Piece>, p: Piece) {
@@ -493,42 +982,131 @@ fn push_piece(out: &mut Vec<Piece>, p: Piece) {
     }
 }
 
-/// All the triangles for one node: outer shadows, fills, inner shadows, then strokes and
-/// outline, in paint order.
-pub fn node_pieces(tess: &mut Tess, n: &Node, wr: Rect, opacity: f64) -> Vec<Piece> {
-    let d = draw::node_draw(n, wr, opacity);
+// ---------------------------------------------------------------------------------- PDF
+
+/// A shadow as nested flat layers, for backends with no blur (PDF).
+pub struct ShadowLayers {
+    pub inset: bool,
+    /// Box outer shadows are cut out of this shape, inner shadows clipped to it.
+    pub shape: Option<VPath>,
+    /// Even-odd contours with the color to fill them with, largest area first.
+    pub layers: Vec<(Vec<Vec<V2>>, [f32; 4])>,
+}
+
+/// Turn cumulative alphas (largest area first) into the per-layer alphas that produce them.
+fn stack(levels: Vec<(Vec<Vec<V2>>, f64)>, color: [f32; 4]) -> Vec<(Vec<Vec<V2>>, [f32; 4])> {
+    let mut prev = 0.0f64;
+    let mut out = Vec::new();
+    for (c, t) in levels {
+        let t = (t * color[3] as f64).clamp(0.0, 0.995);
+        if t <= prev + 1e-4 || c.is_empty() {
+            continue;
+        }
+        let a = 1.0 - (1.0 - t) / (1.0 - prev);
+        out.push((c, [color[0], color[1], color[2], a as f32]));
+        prev = t;
+    }
+    out
+}
+
+/// The outer shadows (in paint order) and inner shadows of a node as flat layers.
+pub fn pdf_shadows(
+    doc: Option<&Document>,
+    n: &Node,
+    wr: Rect,
+    opacity: f64,
+    tol: f64,
+) -> (Vec<ShadowLayers>, Vec<ShadowLayers>) {
+    let (mut outer, mut inner) = (Vec::new(), Vec::new());
     let shadows: Vec<&Shadow> = n
         .style
         .shadows
         .iter()
         .filter(|s| s.visible && s.color.a > 0)
         .collect();
-    let geo = if shadows.is_empty() || !shadowable(n) {
-        None
-    } else {
-        Geo::new(n, wr, tess.tol)
-    };
-    let Some(geo) = geo else {
-        return tess.ops(&d.ops);
-    };
-    let mut out: Vec<Piece> = Vec::new();
-    let add = |out: &mut Vec<Piece>, mesh: Mesh| {
-        if !mesh.is_empty() {
-            push_piece(out, Piece { image: None, mesh });
+    if shadows.is_empty() {
+        return (outer, inner);
+    }
+    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    let box_geo = box_geo(n, wr, tol);
+    let dgeo = (drop && shadows.iter().any(|s| !s.inset))
+        .then(|| drop_geo(doc, n, wr, tol))
+        .flatten();
+    let cut = draw::shadow_path(n, wr);
+    for sh in shadows.iter().rev() {
+        let blur = sh.blur.max(MIN_BLUR);
+        let steps = 24;
+        if !sh.inset {
+            let (geo, spread, shape, k) = if drop {
+                (dgeo.as_ref(), 0.0, None, drop_alpha(n))
+            } else {
+                (box_geo.as_ref(), sh.spread, cut.clone(), 1.0)
+            };
+            let Some(g) = geo else { continue };
+            let color = rgba(sh.color, opacity * k);
+            let mut layers = Vec::new();
+            for si in 0..g.shapes {
+                // Rings from the outside in: ring k holds the band out to ring k - 1.
+                let ramps: Vec<(&Part, Vec<Ring>)> = g
+                    .parts
+                    .iter()
+                    .filter(|p| p.shape == si)
+                    .filter_map(|p| g.outer_rings(p, sh, spread, steps).map(|r| (p, r)))
+                    .collect();
+                let mut levels = Vec::new();
+                for kx in (0..=steps).rev() {
+                    let contours: Vec<Vec<V2>> =
+                        ramps.iter().map(|(_, r)| r[kx].0.clone()).collect();
+                    let amp = ramps.iter().find(|(p, _)| !p.hole).map_or(1.0, |(_, r)| {
+                        if kx == 0 {
+                            r[0].1
+                        } else {
+                            (r[kx].1 + r[kx - 1].1) * 0.5
+                        }
+                    });
+                    levels.push((contours, amp));
+                }
+                layers.extend(stack(levels, color));
+            }
+            outer.push(ShadowLayers {
+                inset: false,
+                shape,
+                layers,
+            });
+        } else if let Some(g) = &box_geo {
+            let steps = 24;
+            let color = rgba(sh.color, opacity);
+            let reach = blur + sh.x.abs().max(sh.y.abs()) + sh.spread.abs() + 4.0;
+            let r = wr.inflate(reach + wr.w.max(wr.h));
+            let big = vec![
+                v2(r.x, r.y),
+                v2(r.right(), r.y),
+                v2(r.right(), r.bottom()),
+                v2(r.x, r.bottom()),
+            ];
+            let mut levels = Vec::new();
+            if g.parts.iter().any(|p| !p.hole && p.rad - sh.spread <= 0.0) {
+                levels.push((vec![big.clone()], 1.0));
+            } else {
+                let ramps: Vec<Vec<Ring>> = g
+                    .parts
+                    .iter()
+                    .map(|p| g.inner_rings(p, sh, steps))
+                    .collect();
+                // Ring k's complement holds the band out to ring k + 1.
+                for kx in 0..=steps {
+                    let mut contours = vec![big.clone()];
+                    contours.extend(ramps.iter().map(|r| r[kx].0.clone()));
+                    let t = (ramps[0][kx].1 + ramps[0][kx + 1].1) * 0.5;
+                    levels.push((contours, if kx == steps { ramps[0][kx + 1].1 } else { t }));
+                }
+            }
+            inner.push(ShadowLayers {
+                inset: true,
+                shape: cut.clone(),
+                layers: stack(levels, color),
+            });
         }
-    };
-    // The first shadow in the list is on top, so draw from the end.
-    for sh in shadows.iter().rev().filter(|s| !s.inset) {
-        add(&mut out, geo.outer(tess, sh, rgba(sh.color, opacity)));
     }
-    for p in tess.ops(&d.ops[..d.fills_end]) {
-        push_piece(&mut out, p);
-    }
-    for sh in shadows.iter().rev().filter(|s| s.inset) {
-        add(&mut out, geo.inner(sh, rgba(sh.color, opacity)));
-    }
-    for p in tess.ops(&d.ops[d.fills_end..]) {
-        push_piece(&mut out, p);
-    }
-    out
+    (outer, inner)
 }
