@@ -7,6 +7,7 @@ pub mod inspector;
 pub mod library;
 pub mod pages;
 pub mod palette;
+pub mod prototype;
 pub mod video;
 
 pub mod workspace;
@@ -45,6 +46,8 @@ pub struct UiState {
     pub comments: comments::CommentsUi,
     pub palette: palette::PaletteUi,
     pub preview: bool,
+    pub player: Option<prototype::Player>,
+    pub prototype_state: usize,
     pub light_canvas: bool,
     pub reduced_motion: bool,
     pub workspace: workspace::WorkspaceUi,
@@ -114,7 +117,10 @@ pub(crate) fn finish_rename(ui: &Ui, response: &egui::Response, escape: bool) ->
 
 /// Lay out the chrome and return the remaining canvas rectangle (logical px).
 pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
-    workspace::window_bar(ui, ed, st);
+    let playing = st.player.is_some();
+    if !playing {
+        workspace::window_bar(ui, ed, st);
+    }
     if let Some(hv) = &mut st.home {
         home::draw(ui, hv, st.translucent_sidebar);
         return egui::Rect::NOTHING;
@@ -155,7 +161,15 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
     if st.preview {
         let canvas = ui.available_rect_before_wrap();
         workspace::preview_controls(ui.ctx(), canvas, ed, st);
-        return canvas;
+        if st.preview {
+            if let Some(player) = &mut st.player {
+                player.interact(ui, canvas, st.reduced_motion);
+            }
+            return canvas;
+        }
+        if playing {
+            workspace::window_bar(ui, ed, st);
+        }
     }
     let canvas = workspace::panels(ui, ed, st);
     workspace::floating(ui.ctx(), ed, st, canvas);

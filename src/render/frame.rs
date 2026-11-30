@@ -3,8 +3,10 @@
 use super::gpu::CanvasRenderer;
 use super::scene;
 use crate::editor::Editor;
-use crate::geom::v2;
+use crate::geom::{Camera, v2};
+use crate::model::document::Document;
 use crate::ui::{self, UiState};
+use std::sync::Arc;
 
 pub struct Painter {
     pub canvas: CanvasRenderer,
@@ -22,6 +24,7 @@ pub struct Layout {
     pub canvas: egui::Rect,
     preview: bool,
     light_canvas: bool,
+    prototype_view: Option<(Arc<Document>, Camera, egui::Rect)>,
 }
 
 /// Run the egui UI, then sync the editor viewport to the canvas rect.
@@ -56,6 +59,10 @@ pub fn layout(
         canvas,
         preview: st.preview,
         light_canvas: st.light_canvas,
+        prototype_view: st.player.as_ref().map(|player| {
+            let (camera, viewport) = player.viewport(canvas);
+            (player.doc.clone(), camera, viewport)
+        }),
     }
 }
 
@@ -98,14 +105,25 @@ impl Painter {
         // Home has no canvas, though the editor still holds the last document.
         let load = if layout.canvas.is_positive() {
             let offset = v2(layout.canvas.min.x as f64, layout.canvas.min.y as f64);
-            let frame = scene::workspace_canvas(
-                ed,
-                &mut self.cache,
-                offset,
-                show_grid,
-                layout.preview,
-                layout.light_canvas,
-            );
+            let frame = if let Some((doc, camera, viewport)) = layout.prototype_view {
+                scene::prototype_canvas(
+                    &doc,
+                    &mut self.cache,
+                    camera,
+                    viewport,
+                    layout.canvas,
+                    layout.light_canvas,
+                )
+            } else {
+                scene::workspace_canvas(
+                    ed,
+                    &mut self.cache,
+                    offset,
+                    show_grid,
+                    layout.preview,
+                    layout.light_canvas,
+                )
+            };
             self.canvas.render(
                 device,
                 queue,

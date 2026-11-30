@@ -2530,6 +2530,10 @@ pub fn insert_subtrees_tx(
         map.insert(n.id, tx.alloc_id());
     }
     let remap = |c: &mut Node, map: &std::collections::HashMap<NodeId, NodeId>| {
+        if let Some(prototype) = &mut c.prototype {
+            prototype.remap_layers(map);
+        }
+
         if let NodeKind::Connector { start, end, .. } = &mut c.kind {
             for b in [start, end] {
                 if let Some(bb) = b {

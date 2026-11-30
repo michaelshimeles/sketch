@@ -437,6 +437,8 @@ pub struct Node {
     /// Properties that use design tokens, by camelCase CSS property (MCP styles with `var()`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tokens: BTreeMap<String, crate::tokens::TokenRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prototype: Option<super::prototype::Prototype>,
 }
 
 /// One anchor of a vector path, with optional bezier handles (node-local, absolute).
@@ -514,6 +516,7 @@ impl Node {
             component: false,
             instance: None,
             tokens: BTreeMap::new(),
+            prototype: None,
         }
     }
 

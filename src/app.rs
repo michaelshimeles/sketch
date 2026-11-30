@@ -1250,7 +1250,7 @@ impl ApplicationHandler<UserEvent> for App {
                     logo: s.super_key(),
                 }));
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { position, .. } if self.st.player.is_none() => {
                 let p = v2(position.x / scale, position.y / scale);
                 if self.captured || self.over_canvas(p) {
                     self.ed.handle(InputEvent::PointerMove {
@@ -1263,7 +1263,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::MouseInput { state, button, .. } if self.st.player.is_none() => {
                 let b = match button {
                     MouseButton::Left => Button::Primary,
                     MouseButton::Middle => Button::Middle,
@@ -1303,7 +1303,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 redraw = true;
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.st.player.is_none() => {
                 let p = self
                     .ctx
                     .input(|i| i.pointer.latest_pos())
@@ -1325,7 +1325,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::PinchGesture { delta, .. } => {
+            WindowEvent::PinchGesture { delta, .. } if self.st.player.is_none() => {
                 let p = self
                     .ctx
                     .input(|i| i.pointer.latest_pos())
@@ -1340,7 +1340,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::DoubleTapGesture { .. } => {
+            WindowEvent::DoubleTapGesture { .. } if self.st.player.is_none() => {
                 // Trackpad smart zoom (two-finger double tap): toggle fit / 100%.
                 let a = if (self.ed.camera.zoom - 1.0).abs() < 1e-3 {
                     crate::editor::shortcuts::Action::ZoomFit
@@ -1350,7 +1350,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.ed.run(a);
                 redraw = true;
             }
-            WindowEvent::Touch(t) => {
+            WindowEvent::Touch(t) if self.st.player.is_none() => {
                 // Pens and touch screens: forward pressure for ink.
                 let p = v2(t.location.x / scale, t.location.y / scale);
                 let pressure = t.force.map(|f| f.normalized());

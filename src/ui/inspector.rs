@@ -658,6 +658,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             // (auto layout included), Typography, Appearance, Fill, Stroke, then the tool-specific
             // sections and Export.
             header(ui, ed, &ids, &first);
+            if ids.len() == 1 {
+                super::prototype::section(ui, ed, first.id, &mut st.prototype_state);
+            }
             separator(ui);
             position(ui, ed, &ids, &first);
             separator(ui);

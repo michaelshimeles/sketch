@@ -507,6 +507,22 @@ fn left_header(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
 }
 
 fn start_preview(ed: &mut Editor, st: &mut UiState) {
+    let selected = ed
+        .selection
+        .first()
+        .and_then(|&id| super::prototype::frame_for(&ed.doc, id));
+    st.player = if let Some(id) = selected {
+        super::prototype::Player::new(&ed.doc, id)
+    } else {
+        ed.doc
+            .root
+            .iter()
+            .find_map(|&id| super::prototype::Player::new(&ed.doc, id))
+    };
+    if st.player.is_some() {
+        st.preview = true;
+        return;
+    }
     st.workspace.preview_tool = Some(ed.tool);
     ed.run(Action::Tool(Tool::Hand));
     st.preview = true;
@@ -692,6 +708,7 @@ fn right_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             });
             if icon_control(ui, Icon::Play, "Preview", false, false, st.reduced_motion).clicked() {
                 start_preview(ed, st);
+                ui.ctx().request_repaint();
             }
         });
     });
@@ -1125,17 +1142,24 @@ pub(super) fn preview_controls(
                     if ui.button("Exit preview").on_hover_text("Escape").clicked() {
                         st.preview = false;
                     }
-                    zoom_control(ui, ed, &mut st.light_canvas);
+                    if let Some(player) = &mut st.player {
+                        if ui.button("Restart").clicked() {
+                            player.restart(ctx.input(|i| i.time));
+                        }
+                    } else {
+                        zoom_control(ui, ed, &mut st.light_canvas);
+                    }
                 });
             });
         });
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         st.preview = false;
     }
-    if !st.preview
-        && let Some(tool) = st.workspace.preview_tool.take()
-    {
-        ed.run(Action::Tool(tool));
+    if !st.preview {
+        st.player = None;
+        if let Some(tool) = st.workspace.preview_tool.take() {
+            ed.run(Action::Tool(tool));
+        }
     }
 }
 

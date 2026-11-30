@@ -862,6 +862,39 @@ pub(super) fn workspace_canvas(
     render_canvas(ed, cache, offset, show_grid, true, light_canvas, preview)
 }
 
+pub(super) fn prototype_canvas(
+    doc: &Document,
+    cache: &mut SceneCache,
+    camera: Camera,
+    viewport: egui::Rect,
+    canvas: egui::Rect,
+    light_canvas: bool,
+) -> CanvasFrame {
+    let rect = |r: egui::Rect| {
+        Rect::new(
+            r.min.x as f64,
+            r.min.y as f64,
+            r.width() as f64,
+            r.height() as f64,
+        )
+    };
+    let mut under = MeshBuilder::default();
+    under.rect(
+        rect(canvas),
+        rgba(canvas_colors(doc.background, light_canvas).0),
+    );
+    let items = cache.items(doc, None, camera.zoom, None);
+    cache.last = None;
+    CanvasFrame {
+        under: under.finish(),
+        items,
+        over: Vec::new(),
+        camera,
+        offset: rect(viewport).min(),
+        viewport: rect(viewport),
+    }
+}
+
 /// Canvas and grid-dot colors: the page's own color when it has one, otherwise the
 /// app's light or dark canvas. Dots are a slight step toward contrast from the canvas.
 pub fn canvas_colors(page: Option<Color>, light_canvas: bool) -> (Color, Color) {
