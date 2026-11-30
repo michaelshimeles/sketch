@@ -137,27 +137,49 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
         )
         .show(ui, |ui| {
             ui.add_space(theme::SECTION_GAP);
-            ui.label(
-                RichText::new("Sketch")
-                    .font(theme::semibold(theme::SECONDARY))
-                    .color(p.secondary),
-            );
-            ui.add_space(4.0);
             use HomeSection::*;
-            for (section, icon) in [
-                (Recents, Icon::Grid),
-                (Drafts, Icon::Page),
-                (Folders, Icon::Folder),
-                (Resources, Icon::Library),
-                (Trash, Icon::Trash),
-            ] {
-                let count = hv.trash.len();
-                let badge = (section == Trash && count > 0).then(|| count.to_string());
-                if sidebar_item(ui, icon, section.title(), badge, hv.section == section) {
-                    hv.section = section;
-                    hv.folder = None;
-                    hv.new_folder = None;
-                    hv.search.clear();
+            let groups: [(&str, &[(HomeSection, Icon)]); 3] = [
+                (
+                    "Projects",
+                    &[
+                        (Recents, Icon::Grid),
+                        (Drafts, Icon::Page),
+                        (Folders, Icon::Folder),
+                    ],
+                ),
+                ("Library", &[(Resources, Icon::Library)]),
+                ("", &[(Trash, Icon::Trash)]),
+            ];
+            for (index, (heading, sections)) in groups.into_iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(theme::SECTION_GAP);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.center().y,
+                        egui::Stroke::new(1.0, p.separator),
+                    );
+                    ui.add_space(theme::SECTION_GAP);
+                }
+                if !heading.is_empty() {
+                    ui.label(
+                        RichText::new(heading)
+                            .font(theme::semibold(theme::SECONDARY))
+                            .color(p.secondary),
+                    );
+                }
+                for &(section, icon) in sections {
+                    let count = hv.trash.len();
+                    let badge = (section == Trash && count > 0).then(|| count.to_string());
+                    if sidebar_item(ui, icon, section.title(), badge, hv.section == section) {
+                        hv.section = section;
+                        hv.folder = None;
+                        hv.new_folder = None;
+                        hv.search.clear();
+                    }
                 }
             }
         });
