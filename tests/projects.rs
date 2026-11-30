@@ -104,6 +104,49 @@ fn m1_home_screen_lists_projects_with_thumbnails() {
 }
 
 #[test]
+fn project_preview_uses_the_last_active_nonempty_page() {
+    let store = temp_store("project-preview");
+    let dirs = populate(&store);
+    let Some(g) = gpu() else { return };
+    let mut session = Session::new(store.clone());
+    let mut ed = Editor::default();
+    session.open(&mut ed, &dirs[0]).unwrap();
+    assert!(session.thumbnail_due(std::time::Instant::now(), true));
+    ed.add_page();
+    ed.switch_page(1);
+    session.save_all(&mut ed).unwrap();
+    session.write_thumbnail(g, &ed).unwrap();
+    let thumbnail = Project::open(&dirs[0]).unwrap().thumbnail_path();
+    let cover = std::fs::read(&thumbnail).unwrap();
+    assert_eq!(
+        cover,
+        session::render_thumbnail(g, ed.page_doc(0))
+            .unwrap()
+            .unwrap()
+    );
+
+    ed.add_node(
+        Node::new(NodeId(0), NodeKind::Rect, Rect::new(0.0, 0.0, 60.0, 30.0)),
+        None,
+    );
+    session.save_all(&mut ed).unwrap();
+    session.write_thumbnail(g, &ed).unwrap();
+    let preview = std::fs::read(&thumbnail).unwrap();
+    assert_ne!(preview, cover);
+    assert_eq!(
+        preview,
+        session::render_thumbnail(g, &ed.doc).unwrap().unwrap()
+    );
+
+    ed.switch_page(0);
+    session.save_all(&mut ed).unwrap();
+    assert!(session.thumbnail_due(std::time::Instant::now(), true));
+    session.write_thumbnail(g, &ed).unwrap();
+    assert_eq!(std::fs::read(thumbnail).unwrap(), cover);
+    std::fs::remove_dir_all(&store.root).ok();
+}
+
+#[test]
 fn m1_autosave_survives_reopen_and_crash_temp_files() {
     let store = temp_store("autosave");
     let mut sess = Session::new(store.clone());
