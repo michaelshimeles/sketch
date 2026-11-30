@@ -397,9 +397,11 @@ impl Editor {
         self.cancel_gesture();
         self.end_text_edit();
         self.commit();
+        let name = self.doc.name.clone();
         if let Some(l) = self.history.undo(&mut self.doc) {
             self.status = format!("Undo {l}");
         }
+        self.sync_page_name(&name);
         self.after_history();
     }
 
@@ -407,9 +409,11 @@ impl Editor {
         self.cancel_gesture();
         self.end_text_edit();
         self.commit();
+        let name = self.doc.name.clone();
         if let Some(l) = self.history.redo(&mut self.doc) {
             self.status = format!("Redo {l}");
         }
+        self.sync_page_name(&name);
         self.after_history();
     }
 
@@ -417,6 +421,17 @@ impl Editor {
         self.revision += 1;
         self.doc_stamp = next_stamp();
         self.selection.retain(|id| self.doc.nodes.contains_key(id));
+    }
+
+    /// After undo or redo: a step that renamed the page restored the document's name, and
+    /// the page list follows it.
+    fn sync_page_name(&mut self, before: &str) {
+        if self.doc.name != before
+            && let Some(p) = self.pages.get_mut(self.active_page)
+        {
+            p.name = self.doc.name.clone();
+            self.meta_dirty = true;
+        }
     }
 
     /// A pointer gesture (drag, draw, resize...) is in progress.

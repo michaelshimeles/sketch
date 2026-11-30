@@ -215,13 +215,18 @@ impl Editor {
         if name.is_empty() || i >= self.pages.len() || self.pages[i].name == name {
             return;
         }
+        // One undo step in the page's own history. The Design panel renames on every
+        // keystroke, so the steps of one rename merge.
+        let key = format!("rename-page:{}", self.pages[i].id);
+        let old = self.pages[i].name.clone();
+        self.with_page(i, |ed| {
+            // The page list holds the name; a document can carry an older one (a page made
+            // from an "Untitled" document). Start from the list's, so undo brings it back.
+            ed.doc.name = old;
+            ed.edit_coalescing("Rename page", &key, |tx| tx.doc.name = name.to_string())
+        });
         self.pages[i].name = name.to_string();
-        if i == self.active_page {
-            self.doc.name = name.to_string();
-            self.doc_stamp = super::next_stamp();
-        } else if let Some(s) = &mut self.pages[i].stash {
-            s.doc.name = name.to_string();
-        }
+        self.doc_stamp = super::next_stamp();
         self.meta_dirty = true;
         self.revision += 1;
     }

@@ -2,7 +2,8 @@
 //!
 //! Every edit runs inside a [`Tx`], which lazily snapshots the *before* state of each node
 //! (and the root list) the first time it is touched. Committing captures the *after* state
-//! and pushes a [`Change`] that can be applied in either direction.
+//! and pushes a [`Change`] that can be applied in either direction. The document's name is
+//! recorded too, so renaming a page is an undo step like any other edit.
 
 use crate::geom::V2;
 use crate::model::{Document, Node, NodeId};
@@ -22,6 +23,8 @@ pub struct Change {
     pub label: String,
     entries: Vec<Entry>,
     root: Option<(Vec<NodeId>, Vec<NodeId>)>,
+    /// The document name before and after, when it changed.
+    name: Option<(String, String)>,
     next_id: (u64, u64),
     coalesce_key: Option<String>,
 }
@@ -46,6 +49,9 @@ impl Change {
                 before.clone()
             };
         }
+        if let Some((before, after)) = &self.name {
+            doc.name = if forward { after } else { before }.clone();
+        }
         doc.next_id = if forward {
             self.next_id.1
         } else {
@@ -61,6 +67,7 @@ pub struct Recording {
     before: HashMap<NodeId, Option<Node>>,
     order: Vec<NodeId>,
     root_before: Option<Vec<NodeId>>,
+    name_before: String,
     next_id_before: u64,
 }
 
@@ -76,6 +83,7 @@ impl Recording {
     pub fn new(label: impl Into<String>, doc: &Document) -> Recording {
         Recording {
             label: label.into(),
+            name_before: doc.name.clone(),
             next_id_before: doc.next_id,
             ..Default::default()
         }
@@ -229,13 +237,15 @@ impl History {
             .root_before
             .filter(|b| *b != doc.root)
             .map(|b| (b, doc.root.clone()));
-        if entries.is_empty() && root.is_none() {
+        let name = (rec.name_before != doc.name).then(|| (rec.name_before, doc.name.clone()));
+        if entries.is_empty() && root.is_none() && name.is_none() {
             return false;
         }
         let change = Change {
             label: rec.label,
             entries,
             root,
+            name,
             next_id: (rec.next_id_before, doc.next_id),
             coalesce_key,
         };
@@ -310,6 +320,14 @@ fn merge(older: &mut Change, newer: Change) {
         (Some((_, after)), Some((_, new_after))) => *after = new_after,
         (r @ None, Some(nr)) => *r = Some(nr),
         _ => {}
+    }
+    match (&mut older.name, newer.name) {
+        (Some((_, after)), Some((_, new_after))) => *after = new_after,
+        (n @ None, Some(nn)) => *n = Some(nn),
+        _ => {}
+    }
+    if older.name.as_ref().is_some_and(|(b, a)| b == a) {
+        older.name = None;
     }
     older.next_id.1 = newer.next_id.1;
 }
@@ -446,5 +464,33 @@ mod tests {
         assert!(doc.nodes.is_empty() && doc.root.is_empty());
         h.undo(&mut doc);
         assert_eq!(doc, full);
+    }
+
+    #[test]
+    fn renames_undo_and_merge() {
+        let mut doc = Document {
+            name: "Page 1".into(),
+            ..Document::default()
+        };
+        let mut h = History::default();
+        for name in ["C", "Co", "Cover"] {
+            edit(&mut doc, &mut h, Some("rename"), |tx| {
+                tx.doc.name = name.into()
+            });
+        }
+        assert_eq!(h.undo_len(), 1, "typing a name is one step");
+        h.undo(&mut doc);
+        assert_eq!(doc.name, "Page 1");
+        h.redo(&mut doc);
+        assert_eq!(doc.name, "Cover");
+
+        // Typing the old name back cancels the rename out.
+        edit(&mut doc, &mut h, Some("again"), |tx| {
+            tx.doc.name = "X".into()
+        });
+        edit(&mut doc, &mut h, Some("again"), |tx| {
+            tx.doc.name = "Cover".into()
+        });
+        assert_eq!(h.undo.last().unwrap().name, None);
     }
 }

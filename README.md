@@ -307,8 +307,7 @@ Known gaps), ⏳ planned in a later milestone, ❌ not planned.
   ligatures, complex scripts or RTL, and no font picker. IME preedit is not displayed
   (committed text works).
 * **No rotation.** Nodes are axis-aligned boxes; rotated imports are baked into paths.
-* **Undo granularity.** Document renames from the Design panel are not undoable, and the
-  selection is not part of history.
+* **Undo granularity.** The selection is not part of history.
 * **Performance.** Nodes are tessellated once per zoom octave and cached; unchanged frames
   reuse the previous item list and GPU buffers, so panning uploads nothing. With 10k visible
   nodes a cached frame takes ~3 ms (release, `tests/perf.rs`); the first frame at a new zoom
