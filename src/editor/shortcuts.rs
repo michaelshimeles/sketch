@@ -59,6 +59,7 @@ pub enum Action {
     ToggleUi,
     ToggleHelp,
     ToggleGrid,
+    ToggleGuides,
     ToggleComments,
     SelectNext,
     SelectPrev,
@@ -302,6 +303,12 @@ fn bindings() -> Vec<(Key, Chord, Action, &'static str)> {
         (Char('x'), CMD_SHIFT, A::Strikethrough, "Strikethrough"),
         (Char('k'), CMD_SHIFT, A::PlaceImage, "Place image…"),
         (Char('\''), CMD, A::ToggleSnapping, "Toggle snapping"),
+        (
+            Char('g'),
+            CMD_ALT_SHIFT,
+            A::ToggleGuides,
+            "Show / hide layout guides",
+        ),
     ]
 }
 
@@ -423,6 +430,7 @@ pub fn category(a: Action) -> &'static str {
         | A::ZoomSelection
         | A::ToggleSnapping
         | A::ToggleGrid
+        | A::ToggleGuides
         | A::ToggleComments
         | A::ToggleUi
         | A::ToggleHelp
@@ -606,6 +614,7 @@ pub fn menus() -> Vec<(&'static str, Vec<MenuEntry>)> {
                 S,
                 I("Snapping", A::ToggleSnapping),
                 I("Dot Grid", A::ToggleGrid),
+                I("Layout Guides", A::ToggleGuides),
                 I("Comments", A::ToggleComments),
                 I("Show/Hide UI", A::ToggleUi),
                 I("Keyboard Shortcuts", A::ToggleHelp),
