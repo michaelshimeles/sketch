@@ -93,6 +93,10 @@ struct Entry {
     opacity: f64,
     bucket: i32,
     pieces: Arc<Vec<Piece>>,
+    /// A frame's outline, which paints above its children.
+    over: Arc<Vec<Piece>>,
+    /// Descendants a drop shadow follows.
+    deps: Vec<Node>,
     used: bool,
 }
 
@@ -174,13 +178,26 @@ impl SceneCache {
         let bounds = draw::draw_bounds(n, wr);
         let visible = cull.is_none_or(|c| c.intersects(&bounds))
             && clip.is_none_or(|c| c.intersects(&bounds));
-        if visible && !n.is_group() {
+        let mut over: Option<Arc<Vec<Piece>>> = None;
+        if visible && (!n.is_group() || super::effects::has_shadows(n)) {
+            let deps = super::effects::drop_deps(doc, n);
             let hit = self.entries.get(&id).is_some_and(|e| {
-                e.bucket == bucket && e.wr == wr && e.opacity == opacity && e.node == *n
+                e.bucket == bucket
+                    && e.wr == wr
+                    && e.opacity == opacity
+                    && e.node == *n
+                    && e.deps == deps
             });
             if !hit {
                 self.last_misses += 1;
-                let pieces = Arc::new(super::effects::node_pieces(tess, n, wr, opacity));
+                let pieces = Arc::new(super::effects::node_pieces_in(
+                    tess,
+                    Some(doc),
+                    n,
+                    wr,
+                    opacity,
+                ));
+                let over = Arc::new(super::effects::outline_pieces(tess, n, wr, opacity));
                 self.entries.insert(
                     id,
                     Entry {
@@ -189,6 +206,8 @@ impl SceneCache {
                         opacity,
                         bucket,
                         pieces,
+                        over,
+                        deps,
                         used: true,
                     },
                 );
@@ -202,6 +221,9 @@ impl SceneCache {
                     clip,
                     blend: n.style.blend,
                 });
+            }
+            if !e.over.is_empty() {
+                over = Some(e.over.clone());
             }
         }
         if n.children.is_empty() {
@@ -224,6 +246,14 @@ impl SceneCache {
         let o = wr.min();
         for c in &n.children {
             self.walk(doc, *c, o, child_clip, opacity, bucket, tess, cull, out);
+        }
+        if let Some(pieces) = over {
+            out.push(Item {
+                id,
+                pieces,
+                clip,
+                blend: n.style.blend,
+            });
         }
     }
 }

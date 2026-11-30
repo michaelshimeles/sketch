@@ -660,10 +660,10 @@ Styles: width, height (px, %, fit-content), left/top/right/bottom with position:
 display (flex, block, none), flex-direction, flex-wrap, gap, row-gap, column-gap, padding*,
 justify-content, align-items, align-self, flex-grow, overflow, background, background-color,
 background-image (url(), linear-gradient(), radial-gradient()), background-size/object-fit,
-border, border-color/style, border-width (1–4 values), border-top/right/bottom/left(-width),
+border, border-color (1–4 values)/style, border-width (1–4 values), border-top/right/bottom/left(-width/-color),
 border-radius (1–4 values), box-shadow (several, inset, none), outline, outline-width/style/color/
-offset, opacity, mix-blend-mode, color,
-font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
+offset, -webkit-text-stroke(-width/-color) and paint-order (text layers), opacity,
+mix-blend-mode, color, font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
 Ignored (reported back): margin, grid, transform, filters, transitions.";
 
 pub const GUIDE_WHITEBOARD: &str = "\

@@ -9,6 +9,7 @@ use crate::assets;
 use crate::geom::{Rect, V2};
 use crate::model::{BlendMode, Cap, Color, Document, Join, NodeId, NodeKind, Stop};
 use crate::render::draw::{self, DrawOp, PaintSpec};
+use crate::render::effects;
 use crate::text;
 use crate::vector::{Seg, VPath};
 use std::collections::HashMap;
@@ -427,7 +428,16 @@ impl PageWriter<'_> {
         let wr = doc.world_rect(id).unwrap();
         let op = opacity * n.style.opacity;
         let d = draw::node_draw(n, wr, op);
-        self.ops(&d.ops, d.blend);
+        let (outer, inner) = effects::pdf_shadows(Some(doc), n, wr, op, 0.1);
+        for sh in &outer {
+            self.shadow(sh, d.blend);
+        }
+        let split = d.fills_end.min(d.ops.len());
+        self.ops(&d.ops[..split], d.blend);
+        for sh in &inner {
+            self.shadow(sh, d.blend);
+        }
+        self.ops(&d.ops[split..], d.blend);
         if n.children.is_empty() {
             return;
         }
@@ -442,6 +452,37 @@ impl PageWriter<'_> {
         if clip {
             self.out.push_str("Q\n");
         }
+        if draw::outline_after_children(n) {
+            self.ops(&draw::outline_draw(n, wr, op), d.blend);
+        }
+    }
+
+    /// A shadow as nested flat layers: outer shadows are cut out of the box, inner ones are
+    /// clipped to it.
+    fn shadow(&mut self, sh: &effects::ShadowLayers, blend: BlendMode) {
+        if sh.layers.is_empty() {
+            return;
+        }
+        self.out.push_str("q\n");
+        if let Some(shape) = &sh.shape {
+            let p = self.emit_path(shape);
+            if sh.inset {
+                let _ = writeln!(self.out, "{p}W n");
+            } else {
+                // Clip to everything outside the shape: a huge rectangle plus the shape, even-odd.
+                let _ = writeln!(self.out, "-1000000 -1000000 2000000 2000000 re {p}W* n");
+            }
+        }
+        for (contours, c) in &sh.layers {
+            let mut path = VPath::new();
+            for poly in contours {
+                path.append(&VPath::polyline(poly, true));
+            }
+            let p = self.emit_path(&path);
+            let gs = self.gstate(c[3], 1.0, blend);
+            let _ = writeln!(self.out, "/{gs} gs {} rg {p}f*", Self::rgb(*c));
+        }
+        self.out.push_str("Q\n");
     }
 }
 

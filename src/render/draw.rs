@@ -8,10 +8,13 @@ use crate::geom::{Rect, V2, v2};
 use crate::ink;
 use crate::model::{
     BlendMode, Cap, Color, Document, FillRule, ImageMode, Join, LineStyle, Node, NodeId, NodeKind,
-    Paint, Stop, StrokeAlign,
+    Paint, ShadowMode, Stop, StrokeAlign, TextStroke,
 };
 use crate::text::{self, FaceId};
 use crate::vector::{self, VPath};
+use i_overlay::core::fill_rule::FillRule as OvFill;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaintSpec {
@@ -106,6 +109,31 @@ pub fn shape_path(n: &Node, wr: Rect) -> Option<VPath> {
         NodeKind::Sticky { .. } => vector::rounded_rect(wr, [n.style.corner_radius.max(2.0); 4]),
         NodeKind::Text { .. } | NodeKind::Group => return None,
     })
+}
+
+/// The outline shadows are cast from: the node's shape, or its box for text and groups.
+pub fn shadow_path(n: &Node, wr: Rect) -> Option<VPath> {
+    shape_path(n, wr).or_else(|| Some(vector::rounded_rect(wr, n.style.corner_radii())))
+}
+
+/// The visible text stroke of a text or sticky node.
+pub fn text_stroke(n: &Node) -> Option<TextStroke> {
+    n.style
+        .text_stroke
+        .filter(|t| t.visible && t.width > 0.0 && t.color.a > 0)
+        .filter(|_| n.kind.text().is_some())
+}
+
+/// Whether a frame's outline paints after its children (it is the topmost thing on the frame).
+pub fn outline_after_children(n: &Node) -> bool {
+    matches!(n.kind, NodeKind::Frame { .. }) && !n.children.is_empty()
+}
+
+/// A frame's outline ops, for drawing above its children.
+pub fn outline_draw(n: &Node, wr: Rect, opacity: f64) -> Vec<DrawOp> {
+    let mut ops = Vec::new();
+    outline_ops(n, wr, opacity, &mut ops);
+    ops
 }
 
 /// Whether the outline is a closed area (fills apply).
@@ -213,6 +241,12 @@ fn sorted(stops: &[Stop]) -> Vec<Stop> {
 
 /// Draw ops for one node (not its children), in world space.
 pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
+    node_draw_with(n, wr, opacity, true)
+}
+
+/// Like `node_draw`; `text_stroke` says whether a text stroke becomes stroke ops (the SVG
+/// writer sets it to false and writes the stroke on the glyph paths instead).
+pub fn node_draw_with(n: &Node, wr: Rect, opacity: f64, text_stroke: bool) -> NodeDraw {
     let mut ops = Vec::new();
     if let Some(r) = n.style.rough {
         ops = super::rough::node_ops(n, wr, opacity, &r);
@@ -225,7 +259,11 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
     let mut fills_end = None;
     match &n.kind {
         NodeKind::Group => {}
-        NodeKind::Text { .. } => text_ops(n, wr, opacity, &mut ops),
+        NodeKind::Text { .. } => {
+            // An inset shadow sits under the text.
+            fills_end = Some(0);
+            text_ops(n, wr, opacity, &mut ops, text_stroke);
+        }
         NodeKind::Connector { .. } => connector_ops(n, wr, opacity, &mut ops, false),
         NodeKind::Sticky { .. } => {
             let c = n
@@ -247,6 +285,7 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
                 paint: PaintSpec::Solid(rgba(c, opacity)),
                 even_odd: false,
             });
+            fills_end = Some(ops.len());
             if let Some(sc) = n.style.stroke
                 && n.style.stroke_width > 0.0
             {
@@ -259,7 +298,7 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
                     dash: n.style.dash.clone(),
                 });
             }
-            text_ops(n, wr, opacity, &mut ops);
+            text_ops(n, wr, opacity, &mut ops, text_stroke);
         }
         NodeKind::Line { .. } => {
             if let (Some(c), Some(path)) = (n.style.stroke, shape_path(n, wr)) {
@@ -315,8 +354,14 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
             }
             fills_end = Some(ops.len());
             let sides = n.style.stroke_sides.filter(|_| is_box(n));
-            if let (Some(c), Some(sides)) = (n.style.stroke, sides) {
-                side_border_ops(n, wr, rgba(c, opacity), sides, &mut ops);
+            let side_colors = n.style.stroke_side_colors.filter(|_| is_box(n));
+            if sides.is_some() || side_colors.is_some_and(|c| c.iter().any(|x| x.a > 0)) {
+                let base = n.style.stroke.map_or([0.0; 4], |c| rgba(c, opacity));
+                let colors = side_colors.map_or([base; 4], |c| c.map(|x| rgba(x, opacity)));
+                let widths = sides.unwrap_or([n.style.stroke_width.max(0.0); 4]);
+                if n.style.stroke.is_some() || side_colors.is_some() {
+                    side_border_ops(n, wr, colors, widths, &mut ops);
+                }
             } else if let Some(c) = n.style.stroke
                 && n.style.stroke_width > 0.0
                 && let Some(sp) = stroke_path(n, wr)
@@ -330,7 +375,9 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
                     dash: n.style.dash.clone(),
                 });
             }
-            outline_ops(n, wr, opacity, &mut ops);
+            if !outline_after_children(n) {
+                outline_ops(n, wr, opacity, &mut ops);
+            }
         }
     }
     NodeDraw {
@@ -411,17 +458,26 @@ fn outline_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>) {
     });
 }
 
-/// Box border with a width per side (top, right, bottom, left), drawn inside the box.
-/// Equal widths use a plain inside stroke (so dash and cap apply); different widths fill
+/// Box border with a width and color per side (top, right, bottom, left), drawn inside the
+/// box. Equal widths use a plain inside stroke (so dash and cap apply); different widths fill
 /// the band between the outer edge and the padding edge, or stroke each side when dashed.
-fn side_border_ops(n: &Node, wr: Rect, color: [f32; 4], sides: [f64; 4], ops: &mut Vec<DrawOp>) {
+/// Different colors split the band along the corner diagonals, like CSS.
+fn side_border_ops(
+    n: &Node,
+    wr: Rect,
+    colors: [[f32; 4]; 4],
+    sides: [f64; 4],
+    ops: &mut Vec<DrawOp>,
+) {
     let [t, r, b, l] = sides.map(|w| w.max(0.0));
-    if t + r + b + l <= 0.0 || color[3] <= 0.0 {
+    if t + r + b + l <= 0.0 || colors.iter().all(|c| c[3] <= 0.0) {
         return;
     }
     let radii = n.style.corner_radii();
     let st = &n.style;
-    if t == r && r == b && b == l {
+    let same_color = colors.iter().all(|c| *c == colors[0]);
+    let color = colors[0];
+    if same_color && t == r && r == b && b == l {
         let half = t * 0.5;
         let inner = wr.inflate(-half);
         if inner.w > 0.0 && inner.h > 0.0 {
@@ -450,7 +506,10 @@ fn side_border_ops(n: &Node, wr: Rect, color: [f32; 4], sides: [f64; 4], ops: &m
             (b, v2(x1, y1 - b * 0.5), v2(x0, y1 - b * 0.5)),
             (l, v2(x0 + l * 0.5, y1), v2(x0 + l * 0.5, y0)),
         ];
-        for (w, a, c) in lines.into_iter().filter(|(w, ..)| *w > 0.0) {
+        for ((w, a, c), color) in lines.into_iter().zip(colors) {
+            if w <= 0.0 || color[3] <= 0.0 {
+                continue;
+            }
             ops.push(DrawOp::Stroke {
                 path: VPath::polyline(&[a, c], false),
                 color,
@@ -464,14 +523,59 @@ fn side_border_ops(n: &Node, wr: Rect, color: [f32; 4], sides: [f64; 4], ops: &m
     }
     let mut path = vector::rounded_rect(wr, radii);
     let inner = Rect::new(wr.x + l, wr.y + t, wr.w - l - r, wr.h - t - b);
-    if inner.w > 0.0 && inner.h > 0.0 {
-        path.append(&padding_edge(wr, radii, sides.map(|w| w.max(0.0)), inner));
+    let has_inner = inner.w > 0.0 && inner.h > 0.0;
+    if has_inner {
+        path.append(&padding_edge(wr, radii, [t, r, b, l], inner));
     }
-    ops.push(DrawOp::Fill {
-        path,
-        paint: PaintSpec::Solid(color),
-        even_odd: true,
-    });
+    if same_color {
+        ops.push(DrawOp::Fill {
+            path,
+            paint: PaintSpec::Solid(color),
+            even_odd: true,
+        });
+        return;
+    }
+    // The band cut into four wedges along the lines from each outer corner through its inner
+    // corner (stretched past it so the rounded inner corners stay covered).
+    let ring: Vec<Vec<[f64; 2]>> = path
+        .flatten(0.01)
+        .into_iter()
+        .filter(|p| p.pts.len() >= 3)
+        .map(|p| p.pts.iter().map(|q| [q.x, q.y]).collect())
+        .collect();
+    let (x0, y0, x1, y1) = (wr.x, wr.y, wr.right(), wr.bottom());
+    let outer = [v2(x0, y0), v2(x1, y0), v2(x1, y1), v2(x0, y1)];
+    let (ix0, iy0, ix1, iy1) = if has_inner {
+        (inner.x, inner.y, inner.right(), inner.bottom())
+    } else {
+        (x0 + l, y0 + t, x1 - r, y1 - b)
+    };
+    let inn = [v2(ix0, iy0), v2(ix1, iy0), v2(ix1, iy1), v2(ix0, iy1)];
+    let k = if has_inner { 1.5 } else { 1.0 };
+    let far: Vec<V2> = (0..4).map(|i| outer[i] + (inn[i] - outer[i]) * k).collect();
+    for side in 0..4 {
+        let (a, bb) = (side, (side + 1) % 4);
+        if sides[side] <= 0.0 || colors[side][3] <= 0.0 {
+            continue;
+        }
+        let quad: Vec<[f64; 2]> = [outer[a], outer[bb], far[bb], far[a]]
+            .iter()
+            .map(|q| [q.x, q.y])
+            .collect();
+        let shapes = ring.overlay(&vec![quad], OverlayRule::Intersect, OvFill::EvenOdd);
+        let mut p = VPath::new();
+        for c in shapes.into_iter().flatten() {
+            let pts: Vec<V2> = c.iter().map(|q| v2(q[0], q[1])).collect();
+            p.append(&VPath::polyline(&pts, true));
+        }
+        if !p.is_empty() {
+            ops.push(DrawOp::Fill {
+                path: p,
+                paint: PaintSpec::Solid(colors[side]),
+                even_odd: true,
+            });
+        }
+    }
 }
 
 /// The inner edge of a border: the padding box with elliptical corners
@@ -593,11 +697,14 @@ pub fn connector_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>, he
     }
 }
 
-fn text_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>) {
+fn text_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>, stroke: bool) {
     let Some(l) = text::layout_node(n) else {
         return;
     };
     let o = wr.min() + text::text_offset(n);
+    let mut runs: Vec<DrawOp> = Vec::new();
+    let mut outline = VPath::new();
+    let stroke = text_stroke(n).filter(|_| stroke);
     let mut i = 0;
     while i < l.glyphs.len() {
         let g0 = l.glyphs[i];
@@ -610,12 +717,37 @@ fn text_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>) {
             glyphs.push((g.gid, o + v2(g.x, g.baseline)));
             i += 1;
         }
-        ops.push(DrawOp::Glyphs {
+        if stroke.is_some() {
+            for (gid, at) in &glyphs {
+                outline.append(&text::glyph_path(g0.face, *gid, *at, g0.size));
+            }
+        }
+        runs.push(DrawOp::Glyphs {
             face: g0.face,
             size: g0.size,
             color: rgba(g0.color, opacity),
             glyphs,
         });
+    }
+    // CSS strokes are centered on the outline: above the fill both halves show, below it
+    // only the outer half does.
+    let stroke_op = stroke
+        .filter(|_| !outline.is_empty())
+        .map(|ts| DrawOp::Stroke {
+            path: outline,
+            color: rgba(ts.color, opacity),
+            width: ts.width,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            dash: Vec::new(),
+        });
+    let above = stroke.is_none_or(|ts| ts.above_fill);
+    if !above {
+        ops.extend(stroke_op.clone());
+    }
+    ops.extend(runs);
+    if above {
+        ops.extend(stroke_op);
     }
     // Underline / strikethrough as thin rectangles.
     for g in l.glyphs.iter().filter(|g| g.underline || g.strike) {
@@ -666,14 +798,23 @@ pub fn draw_bounds(n: &Node, wr: Rect) -> Rect {
         pad = pad.max(4.0);
     }
     let mut b = wr.inflate(pad);
-    if is_area(n) && !matches!(n.kind, NodeKind::Sticky { .. }) {
-        for sh in n.style.shadows.iter().filter(|s| s.visible && !s.inset) {
-            let g = (sh.spread.max(0.0) + sh.blur.max(0.0)).max(0.0);
-            b = b.union(&wr.translate(v2(sh.x, sh.y)).inflate(g));
-        }
-        if let Some(o) = n.style.outline.filter(|o| o.visible && o.width > 0.0) {
-            b = b.union(&wr.inflate((o.offset + o.width).max(0.0)));
-        }
+    for sh in n.style.shadows.iter().filter(|s| s.visible && !s.inset) {
+        let spread = if n.style.shadow_mode == ShadowMode::Drop {
+            0.0
+        } else {
+            sh.spread.max(0.0)
+        };
+        let g = (spread + sh.blur.max(0.0)).max(0.0);
+        b = b.union(&wr.translate(v2(sh.x, sh.y)).inflate(g));
+    }
+    if is_area(n)
+        && !matches!(n.kind, NodeKind::Sticky { .. })
+        && let Some(o) = n.style.outline.filter(|o| o.visible && o.width > 0.0)
+    {
+        b = b.union(&wr.inflate((o.offset + o.width).max(0.0)));
+    }
+    if let Some(ts) = text_stroke(n) {
+        b = b.inflate(ts.width);
     }
     b
 }

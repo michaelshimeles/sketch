@@ -10,7 +10,7 @@ use crate::geom::v2;
 use crate::model::rough::{FillStyle, Rough};
 use crate::model::{
     Align, AutoLayout, BlendMode, Color, Direction, ImageMode, LineStyle, Node, NodeKind, Outline,
-    Paint, Shadow, Sizing, Stop, TextAlign,
+    Paint, Shadow, ShadowMode, Sizing, Stop, TextAlign,
 };
 use serde_json::{Map, Value};
 
@@ -1017,9 +1017,79 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 None => false,
             },
+            "borderColor" if split_ws(v).len() > 1 => match side_colors(v) {
+                Some(c) => {
+                    set_side_colors(n, c);
+                    true
+                }
+                None => false,
+            },
+            "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor" => {
+                let side = ["borderTopColor", "borderRightColor", "borderBottomColor"]
+                    .iter()
+                    .position(|x| x == k)
+                    .unwrap_or(3);
+                match color(v) {
+                    Some(c) => {
+                        let mut cols = n
+                            .style
+                            .stroke_side_colors
+                            .unwrap_or_else(|| [n.style.stroke.unwrap_or(Color::INK); 4]);
+                        cols[side] = c;
+                        set_side_colors(n, cols);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            "WebkitTextStroke" | "webkitTextStroke" | "textStroke" => apply_text_stroke(n, v, fs),
+            "WebkitTextStrokeWidth" | "webkitTextStrokeWidth" | "textStrokeWidth" => {
+                match length(v, fs) {
+                    Some(w) if w >= 0.0 => {
+                        n.style
+                            .text_stroke
+                            .get_or_insert_with(Default::default)
+                            .width = w;
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "WebkitTextStrokeColor" | "webkitTextStrokeColor" | "textStrokeColor" => match color(v)
+            {
+                Some(c) => {
+                    n.style
+                        .text_stroke
+                        .get_or_insert_with(Default::default)
+                        .color = c;
+                    true
+                }
+                None => false,
+            },
+            "paintOrder" => {
+                // `stroke` first means the stroke paints under the fill.
+                let first = lower.split_whitespace().next().unwrap_or("");
+                let above = !(first == "stroke" || first == "markers");
+                match first {
+                    "normal" | "fill" | "stroke" | "markers" => {
+                        if let Some(t) = n.style.text_stroke.as_mut() {
+                            t.above_fill = above;
+                        } else if !above {
+                            n.style.text_stroke = Some(crate::model::TextStroke {
+                                width: 0.0,
+                                above_fill: false,
+                                ..Default::default()
+                            });
+                        }
+                        true
+                    }
+                    _ => false,
+                }
+            }
             "borderColor" | "stroke" => match color(v) {
                 Some(c) => {
                     n.style.stroke = (c.a > 0).then_some(c);
+                    n.style.stroke_side_colors = None;
                     if n.style.stroke_width <= 0.0 {
                         n.style.stroke_width = 1.0;
                     }
@@ -1232,6 +1302,62 @@ fn apply_border_side(n: &mut Node, side: usize, v: &str, fs: f64) -> bool {
         if let Some(st) = style {
             set_dash(n, &st);
         }
+    }
+    any
+}
+
+/// `border-color` with 1 to 4 values (top, right, bottom, left).
+fn side_colors(v: &str) -> Option<[Color; 4]> {
+    let c: Vec<Color> = split_ws(v)
+        .iter()
+        .map(|p| color(p))
+        .collect::<Option<_>>()?;
+    Some(match c.as_slice() {
+        [a] => [*a; 4],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => return None,
+    })
+}
+
+/// Set the four border colors: equal sides become the plain border color.
+fn set_side_colors(n: &mut Node, c: [Color; 4]) {
+    if c.iter().all(|x| *x == c[0]) {
+        n.style.stroke = (c[0].a > 0).then_some(c[0]);
+        n.style.stroke_side_colors = None;
+    } else {
+        n.style.stroke_side_colors = Some(c);
+        if n.style.stroke.is_none() {
+            n.style.stroke = Some(c[0]);
+        }
+    }
+    if n.style.stroke_width <= 0.0 && n.style.stroke_sides.is_none() {
+        n.style.stroke_width = 1.0;
+    }
+}
+
+/// `-webkit-text-stroke: <width> <color>` or `none`. `paint-order` is a separate property.
+fn apply_text_stroke(n: &mut Node, v: &str, fs: f64) -> bool {
+    if v.eq_ignore_ascii_case("none") || v == "0" {
+        n.style.text_stroke = None;
+        return true;
+    }
+    let mut t = n.style.text_stroke.unwrap_or_default();
+    let mut any = false;
+    for p in split_ws(v) {
+        if let Some(w) = length(&p, fs) {
+            t.width = w.max(0.0);
+        } else if let Some(c) = color(&p) {
+            t.color = c;
+        } else {
+            return false;
+        }
+        any = true;
+    }
+    if any {
+        t.visible = true;
+        n.style.text_stroke = Some(t);
     }
     any
 }
@@ -1571,6 +1697,12 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         if let Some(w) = n.style.stroke_sides {
             put("borderStyle", kind.into());
             put("borderColor", color_css(s));
+            if let Some(c) = n.style.stroke_side_colors {
+                put("borderTopColor", color_css(c[0]));
+                put("borderRightColor", color_css(c[1]));
+                put("borderBottomColor", color_css(c[2]));
+                put("borderLeftColor", color_css(c[3]));
+            }
             for (key, v) in [
                 "borderTopWidth",
                 "borderRightWidth",
@@ -1587,6 +1719,12 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
                 "border",
                 format!("{} {kind} {}", px(n.style.stroke_width), color_css(s)),
             );
+            if let Some(c) = n.style.stroke_side_colors {
+                put("borderTopColor", color_css(c[0]));
+                put("borderRightColor", color_css(c[1]));
+                put("borderBottomColor", color_css(c[2]));
+                put("borderLeftColor", color_css(c[3]));
+            }
         }
     }
     if let Some(o) = n.style.outline
@@ -1610,7 +1748,7 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         .style
         .shadows
         .iter()
-        .filter(|s| s.visible)
+        .filter(|s| s.visible && (s.inset || n.style.shadow_mode == ShadowMode::Box))
         .map(|s| {
             format!(
                 "{}{} {} {} {} {}",
@@ -1656,6 +1794,56 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
                 FillStyle::Dots => "dots",
             }
             .into(),
+        );
+    }
+    // Drop shadows follow the drawn alpha and have no spread. Another `filter` value (blur and
+    // friends) comes first, as in the CSS `filter` list.
+    let drops: Vec<String> = n
+        .style
+        .shadows
+        .iter()
+        .filter(|s| s.visible && !s.inset && n.style.shadow_mode == ShadowMode::Drop)
+        .map(|s| {
+            format!(
+                "drop-shadow({} {} {} {})",
+                px(s.x),
+                px(s.y),
+                px(s.blur),
+                color_css(s.color)
+            )
+        })
+        .collect();
+    if !drops.is_empty() {
+        let prev = m
+            .get("filter")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let all = if prev.is_empty() {
+            drops.join(" ")
+        } else {
+            format!("{prev} {}", drops.join(" "))
+        };
+        m.insert("filter".into(), Value::String(all));
+    }
+    if let Some(t) = n.style.text_stroke
+        && t.visible
+        && t.width > 0.0
+    {
+        m.insert(
+            "WebkitTextStroke".into(),
+            Value::String(format!("{} {}", px(t.width), color_css(t.color))),
+        );
+        m.insert(
+            "paintOrder".into(),
+            Value::String(
+                if t.above_fill {
+                    "normal"
+                } else {
+                    "stroke fill"
+                }
+                .into(),
+            ),
         );
     }
     m

@@ -13,6 +13,7 @@ use crate::model::{
 use crate::theme;
 use egui::{RichText, Ui};
 
+mod effects;
 mod picker;
 mod tokens;
 
@@ -435,6 +436,11 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             ) {
                 separator(ui);
                 stroke(ui, ed, &ids, &first);
+                effects::side_colors(ui, ed, &ids, &first);
+            }
+            if matches!(first.kind, NodeKind::Text { .. }) {
+                separator(ui);
+                effects::text_stroke_section(ui, ed, &ids, &first);
             }
             // Outline and shadows follow Paper's panel order: after the border.
             if crate::render::draw::is_area(&first)
@@ -444,6 +450,14 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 outline_section(ui, ed, &ids, &first);
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, false);
+                effects::shadow_mode_row(ui, ed, &ids, &first);
+                separator(ui);
+                shadow_section(ui, ed, &ids, &first, true);
+            }
+            if matches!(first.kind, NodeKind::Text { .. } | NodeKind::Group) {
+                separator(ui);
+                shadow_section(ui, ed, &ids, &first, false);
+                effects::shadow_mode_row(ui, ed, &ids, &first);
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, true);
             }

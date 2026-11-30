@@ -94,11 +94,15 @@ fn style_bounds(nd: &Node, wr: Rect) -> Rect {
 }
 
 fn has_box_style(nd: &Node) -> bool {
-    !nd.is_group()
-        && !matches!(nd.kind, NodeKind::Text { .. })
-        && (nd.style.shadows.iter().any(|s| s.visible)
-            || nd.style.outline.is_some_and(|o| o.visible && o.width > 0.0)
-            || nd.style.stroke_sides.is_some())
+    nd.style.shadows.iter().any(|s| s.visible)
+        || (!nd.is_group()
+            && !matches!(nd.kind, NodeKind::Text { .. })
+            && (nd.style.outline.is_some_and(|o| o.visible && o.width > 0.0)
+                || nd.style.stroke_sides.is_some()))
+}
+
+fn drop_mode(nd: &Node) -> bool {
+    nd.style.shadow_mode == crate::model::ShadowMode::Drop
 }
 
 fn is_box(nd: &Node) -> bool {
@@ -137,6 +141,8 @@ struct Writer<'a> {
     out: String,
     defs: String,
     next_def: usize,
+    /// Text stroke (and its color with opacity applied) for the glyph paths being written.
+    text_stroke: Option<(crate::model::TextStroke, [f32; 4])>,
 }
 
 impl Writer<'_> {
@@ -331,9 +337,22 @@ impl Writer<'_> {
                         d.push_str(&text::glyph_path(*face, *gid, *o, *size).to_svg());
                     }
                     if !d.is_empty() {
+                        let stroke = match self.text_stroke {
+                            Some((ts, c)) => format!(
+                                "{} stroke-width=\"{}\"{}",
+                                color_attr("stroke", c),
+                                n(ts.width),
+                                if ts.above_fill {
+                                    ""
+                                } else {
+                                    " paint-order=\"stroke\""
+                                }
+                            ),
+                            None => String::new(),
+                        };
                         let _ = writeln!(
                             self.out,
-                            "{ind}<path d=\"{d}\"{}/>",
+                            "{ind}<path d=\"{d}\"{}{stroke}/>",
                             color_attr("fill", *color)
                         );
                     }
@@ -345,6 +364,9 @@ impl Writer<'_> {
     /// Outer shadows, bottom of the list first, drawn behind the node. Each is a blurred,
     /// offset copy of the shape; the shape itself is knocked out like CSS does.
     fn outer_shadows(&mut self, nd: &Node, wr: Rect, opacity: f64, ind: &str) {
+        if drop_mode(nd) {
+            return;
+        }
         for sh in nd
             .style
             .shadows
@@ -352,7 +374,7 @@ impl Writer<'_> {
             .rev()
             .filter(|s| s.visible && !s.inset)
         {
-            let Some(path) = draw::shape_path(nd, wr) else {
+            let Some(path) = draw::shadow_path(nd, wr) else {
                 return;
             };
             let exact = exact_grow(nd);
@@ -416,7 +438,7 @@ impl Writer<'_> {
             .rev()
             .filter(|s| s.visible && s.inset)
         {
-            let Some(path) = draw::shape_path(nd, wr) else {
+            let Some(path) = draw::shadow_path(nd, wr) else {
                 return;
             };
             let exact = exact_grow(nd);
@@ -489,7 +511,7 @@ impl Writer<'_> {
         let (Some(w), Some(col)) = (nd.style.stroke_sides, nd.style.stroke) else {
             return;
         };
-        if !is_box(nd) || w.iter().all(|x| *x <= 0.0) {
+        if !is_box(nd) || w.iter().all(|x| *x <= 0.0) || nd.style.stroke_side_colors.is_some() {
             return;
         }
         let Some(path) = draw::shape_path(nd, wr) else {
@@ -562,6 +584,67 @@ impl Writer<'_> {
         }
     }
 
+    fn outline_of(&mut self, nd: &Node, wr: Rect, op: f64, ind: &str) {
+        if let Some(o) = nd.style.outline.filter(|o| o.visible && o.width > 0.0)
+            && !nd.is_group()
+            && !matches!(nd.kind, NodeKind::Text { .. })
+        {
+            self.outline(nd, wr, o, op, ind);
+        }
+    }
+
+    /// Drop shadows as a CSS-style chain of `feDropShadow` primitives on the node's group, so
+    /// they follow everything the node draws, children included. Returns the attribute.
+    fn drop_filter(&mut self, nd: &Node, wr: Rect, opacity: f64) -> String {
+        if !drop_mode(nd) {
+            return String::new();
+        }
+        let shadows: Vec<&crate::model::Shadow> = nd
+            .style
+            .shadows
+            .iter()
+            .filter(|s| s.visible && !s.inset)
+            .collect();
+        if shadows.is_empty() {
+            return String::new();
+        }
+        let mut region = wr;
+        let mut prims = String::new();
+        for (i, sh) in shadows.iter().rev().enumerate() {
+            region = region.union(
+                &wr.translate(crate::geom::v2(sh.x, sh.y))
+                    .inflate(sh.blur * 1.5 + 1.0),
+            );
+            let a = sh.color.a as f64 / 255.0 * opacity;
+            let input = if i == 0 {
+                "SourceGraphic".to_string()
+            } else {
+                format!("d{}", i - 1)
+            };
+            let _ = write!(
+                prims,
+                "<feDropShadow in=\"{input}\" dx=\"{}\" dy=\"{}\" stdDeviation=\"{}\" flood-color=\"{}\" flood-opacity=\"{}\" result=\"d{i}\"/>",
+                n(sh.x),
+                n(sh.y),
+                n(sh.blur / 2.0),
+                hex(sh.color.to_f32(1.0)),
+                n(a)
+            );
+        }
+        // Children can reach outside the box: leave generous room.
+        let region = region.inflate(region.w.max(region.h) * 0.5);
+        let fid = self.def_id("df");
+        let _ = write!(
+            self.defs,
+            "<filter id=\"{fid}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" color-interpolation-filters=\"sRGB\" data-shadow=\"drop\">{prims}</filter>",
+            n(region.x),
+            n(region.y),
+            n(region.w),
+            n(region.h)
+        );
+        format!(" filter=\"url(#{fid})\"")
+    }
+
     /// The outline: a stroke around the box, `offset` away from its edge.
     fn outline(&mut self, nd: &Node, wr: Rect, o: Outline, opacity: f64, ind: &str) {
         let d = o.offset + o.width / 2.0;
@@ -605,6 +688,7 @@ impl Writer<'_> {
         } else {
             String::new()
         };
+        let filter = self.drop_filter(nd, wr, op);
         let label = esc(&nd.name);
         let aria = match &nd.kind {
             NodeKind::Text { text, .. } => format!(" aria-label=\"{}\"", esc(text)),
@@ -612,37 +696,38 @@ impl Writer<'_> {
         };
         let _ = writeln!(
             self.out,
-            "{ind}<g id=\"n{}\" data-name=\"{label}\"{aria}{blend}>",
+            "{ind}<g id=\"n{}\" data-name=\"{label}\"{aria}{blend}{filter}>",
             id.0
         );
         let inner_ind = format!("{ind}  ");
+        self.text_stroke = draw::text_stroke(nd).map(|t| (t, t.color.to_f32(op)));
         if has_box_style(nd) {
             // Shadows, outline and per-side borders are written here, so the shared draw
             // ops get a copy of the node without them.
             let mut plain = nd.clone();
             plain.style.shadows.clear();
             plain.style.outline = None;
-            if plain.style.stroke_sides.take().is_some() {
+            // Side borders with different colors come from the shared ops (they are
+            // wedges); plain ones are written by `side_borders`.
+            let colored = plain.style.stroke_side_colors.is_some();
+            if !colored && plain.style.stroke_sides.take().is_some() {
                 plain.style.stroke = None;
             }
             self.outer_shadows(nd, wr, op, &inner_ind);
-            let d = draw::node_draw(&plain, wr, op);
-            let split = d
-                .ops
-                .iter()
-                .position(|o| matches!(o, DrawOp::Stroke { .. }))
-                .unwrap_or(d.ops.len());
+            let d = draw::node_draw_with(&plain, wr, op, false);
+            let split = d.fills_end.min(d.ops.len());
             self.ops(&d.ops[..split], &inner_ind);
             self.inner_shadows(nd, wr, op, &inner_ind);
             self.ops(&d.ops[split..], &inner_ind);
             self.side_borders(nd, wr, op, &inner_ind);
-            if let Some(o) = nd.style.outline.filter(|o| o.visible && o.width > 0.0) {
-                self.outline(nd, wr, o, op, &inner_ind);
+            if !draw::outline_after_children(nd) {
+                self.outline_of(nd, wr, op, &inner_ind);
             }
         } else {
-            let d = draw::node_draw(nd, wr, op);
+            let d = draw::node_draw_with(nd, wr, op, false);
             self.ops(&d.ops, &inner_ind);
         }
+        self.text_stroke = None;
         if !nd.children.is_empty() {
             let clip = matches!(nd.kind, NodeKind::Frame { clip: true });
             if clip {
@@ -660,6 +745,9 @@ impl Writer<'_> {
             }
             if clip {
                 let _ = writeln!(self.out, "{ind}  </g>");
+            }
+            if draw::outline_after_children(nd) {
+                self.outline_of(nd, wr, op, &inner_ind);
             }
         }
         let _ = writeln!(self.out, "{ind}</g>");
@@ -691,6 +779,7 @@ pub fn export_in(
         out: String::new(),
         defs: String::new(),
         next_def: 0,
+        text_stroke: None,
     };
     if let Some(bg) = background {
         let _ = writeln!(
