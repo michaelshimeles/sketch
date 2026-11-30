@@ -645,7 +645,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             spacing.button_padding = FIELD_PADDING.sum() * 0.5;
             let ids = ed.top_selection();
             if ids.is_empty() {
-                page_section(ui, ed, st.light_canvas);
+                page_section(ui, ed, st.uses_light_canvas(ui.ctx()));
                 separator(ui);
                 nothing_selected(ui, ed);
                 separator(ui);

@@ -59,6 +59,12 @@ pub struct UiState {
     pub options_dirty: bool,
 }
 
+impl UiState {
+    pub(crate) fn uses_light_canvas(&self, ctx: &egui::Context) -> bool {
+        self.light_canvas || ctx.theme() == egui::Theme::Light
+    }
+}
+
 /// Where a dragged layer lands relative to a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayerDrop {

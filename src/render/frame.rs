@@ -51,7 +51,7 @@ pub fn layout(
         output,
         canvas,
         preview: st.preview,
-        light_canvas: st.light_canvas || ctx.theme() == egui::Theme::Light,
+        light_canvas: st.uses_light_canvas(ctx),
         prototype_view: st.player.as_ref().map(|player| {
             let (camera, viewport) = player.viewport(canvas);
             (player.doc.clone(), camera, viewport)

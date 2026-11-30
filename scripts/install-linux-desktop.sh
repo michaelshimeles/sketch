@@ -35,13 +35,29 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 apps=$data/applications
 icons=$data/icons/hicolor
 
-install -Dm644 packaging/linux/sketch-rs.desktop "$apps/sketch-rs.desktop"
-# Point the entry at this build.
-sed -i "s|^Exec=.*|Exec=$bin %f|" "$apps/sketch-rs.desktop"
+# Escape the executable for Exec quoting, then for desktop-entry string parsing.
+exec_path=${bin//\\/\\\\}
+exec_path=${exec_path//\"/\\\"}
+exec_path=${exec_path//\$/\\\$}
+exec_path=${exec_path//`/\\`}
+exec_path=${exec_path//%/%%}
+exec_path=${exec_path//\\/\\\\}
+exec_path=${exec_path//$'\n'/\\n}
+exec_path=${exec_path//$'\r'/\\r}
+exec_path=${exec_path//$'\t'/\\t}
+
+mkdir -p "$apps"
+while IFS= read -r line; do
+    case "$line" in
+        Exec=*) printf 'Exec="%s" %%f\n' "$exec_path" ;;
+        *) printf '%s\n' "$line" ;;
+    esac
+done < packaging/linux/sketch-rs.desktop > "$apps/sketch-rs.desktop"
 
 for dir in packaging/linux/icons/hicolor/*/apps; do
     size=$(basename "$(dirname "$dir")")
-    install -Dm644 "$dir"/* "$icons/$size/apps/"
+    mkdir -p "$icons/$size/apps"
+    install -m644 "$dir"/* "$icons/$size/apps/"
 done
 
 # Refresh the caches the desktop shell reads.

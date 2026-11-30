@@ -7,7 +7,6 @@ use crate::project::Store;
 use crate::render::frame::{self, Painter};
 use crate::render::gpu::Headless;
 use crate::session::Session;
-#[cfg(target_os = "macos")]
 use crate::theme;
 use crate::ui::home::HomeAction;
 use crate::ui::{self, UiState};
