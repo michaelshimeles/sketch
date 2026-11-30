@@ -1,6 +1,6 @@
 //! The projects home screen: a recents grid with thumbnails, plus the trash.
 
-use crate::project::{Entry, TrashEntry};
+use crate::project::{Entry, HomeLocation, HomeOrganization, TrashEntry};
 use crate::theme::{self, Icon};
 use egui::{Color32, RichText, Ui};
 use std::collections::HashMap;
@@ -18,19 +18,51 @@ pub enum HomeAction {
     Restore(PathBuf),
     DeleteForever(PathBuf),
     EmptyTrash,
+    TogglePin(String),
+    NewDraft,
+    CreateFolder(String),
+    MoveProject(String, Option<String>),
+    ToggleResource(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum HomeSection {
+    #[default]
+    Recents,
+    Drafts,
+    Folders,
+    Resources,
+    Trash,
+}
+
+impl HomeSection {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Recents => "Recents",
+            Self::Drafts => "Drafts",
+            Self::Folders => "Folders",
+            Self::Resources => "Resources",
+            Self::Trash => "Trash",
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct HomeView {
     pub entries: Vec<Entry>,
     pub trash: Vec<TrashEntry>,
-    pub show_trash: bool,
+    pub section: HomeSection,
+    organization: HomeOrganization,
+    folder: Option<String>,
+    new_folder: Option<String>,
     pub renaming: Option<(PathBuf, String)>,
     /// Requests for the app, drained after each frame.
     pub actions: Vec<HomeAction>,
     /// "Now" for relative timestamps (unix ms); fixed in screenshots.
     pub now_ms: u64,
-    pub root: PathBuf,
+    pins: Vec<String>,
+    search: String,
+    sort_by_name: bool,
     thumbs: HashMap<PathBuf, (Option<SystemTime>, egui::TextureHandle)>,
 }
 
@@ -40,8 +72,9 @@ const THUMB_H: f32 = 148.0;
 impl HomeView {
     /// Re-read the project list and trash from the store (keeps cached thumbnails).
     pub fn refresh(&mut self, store: &crate::project::Store, now_ms: u64) {
-        self.root = store.root.clone();
         self.entries = store.list();
+        self.organization = store.home_organization().unwrap_or_default();
+        self.pins = store.home_pins().unwrap_or_default();
         self.trash = store.list_trash();
         self.now_ms = now_ms;
     }
@@ -100,38 +133,55 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
                 } else {
                     p.sidebar
                 })
-                .inner_margin(egui::Margin::symmetric(10, 8)),
+                .inner_margin(egui::Margin::same(theme::SIDEBAR_INSET)),
         )
         .show(ui, |ui| {
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("Sketch")
-                    .font(theme::semibold(theme::SECONDARY))
-                    .color(p.secondary),
-            );
-            ui.add_space(4.0);
-            if sidebar_item(ui, Icon::Grid, "Recents", None, !hv.show_trash) {
-                hv.show_trash = false;
+            ui.add_space(theme::SECTION_GAP);
+            use HomeSection::*;
+            let groups: [(&str, &[(HomeSection, Icon)]); 3] = [
+                (
+                    "Projects",
+                    &[
+                        (Recents, Icon::Grid),
+                        (Drafts, Icon::Page),
+                        (Folders, Icon::Folder),
+                    ],
+                ),
+                ("Library", &[(Resources, Icon::Library)]),
+                ("", &[(Trash, Icon::Trash)]),
+            ];
+            for (index, (heading, sections)) in groups.into_iter().enumerate() {
+                if index > 0 {
+                    ui.add_space(theme::SECTION_GAP);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.center().y,
+                        egui::Stroke::new(1.0, p.separator),
+                    );
+                    ui.add_space(theme::SECTION_GAP);
+                }
+                if !heading.is_empty() {
+                    ui.label(
+                        RichText::new(heading)
+                            .font(theme::semibold(theme::SECONDARY))
+                            .color(p.secondary),
+                    );
+                }
+                for &(section, icon) in sections {
+                    let count = hv.trash.len();
+                    let badge = (section == Trash && count > 0).then(|| count.to_string());
+                    if sidebar_item(ui, icon, section.title(), badge, hv.section == section) {
+                        hv.section = section;
+                        hv.folder = None;
+                        hv.new_folder = None;
+                        hv.search.clear();
+                    }
+                }
             }
-            let n = hv.trash.len();
-            if sidebar_item(
-                ui,
-                Icon::Trash,
-                "Trash",
-                (n > 0).then(|| n.to_string()),
-                hv.show_trash,
-            ) {
-                hv.show_trash = true;
-            }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(hv.root.display().to_string())
-                        .size(theme::SECONDARY - 1.0)
-                        .color(p.secondary),
-                )
-                .on_hover_text("Projects folder");
-            });
         });
     egui::Panel::top("home-toolbar")
         .exact_size(theme::TOOLBAR_H + 8.0)
@@ -143,30 +193,44 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.label(
-                    RichText::new(if hv.show_trash { "Trash" } else { "Recents" })
-                        .font(theme::semibold(17.0)),
+                    RichText::new(hv.folder.as_deref().unwrap_or(hv.section.title()))
+                        .font(theme::semibold(theme::DOCUMENT_TITLE)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if hv.show_trash {
+                    if hv.section == HomeSection::Trash {
                         if ui
                             .add_enabled(!hv.trash.is_empty(), egui::Button::new("Empty Trash"))
                             .clicked()
                         {
                             hv.actions.push(HomeAction::EmptyTrash);
                         }
-                    } else {
+                    } else if hv.section == HomeSection::Folders {
+                        if ui.button("New Folder").clicked() {
+                            hv.new_folder = Some(String::new());
+                        }
+                        if hv.folder.is_some() && ui.button("All Folders").clicked() {
+                            hv.folder = None;
+                            hv.search.clear();
+                        }
+                    } else if hv.section != HomeSection::Resources {
+                        let draft = hv.section == HomeSection::Drafts;
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("New Project").color(Color32::WHITE),
+                                    RichText::new(if draft { "New Draft" } else { "New Project" })
+                                        .color(p.primary_text),
                                 )
-                                .fill(theme::accent()),
+                                .fill(p.primary),
                             )
                             .clicked()
                         {
-                            hv.actions.push(HomeAction::New);
+                            hv.actions.push(if draft {
+                                HomeAction::NewDraft
+                            } else {
+                                HomeAction::New
+                            });
                         }
-                        if ui.button("Import…").clicked() {
+                        if !draft && ui.button("Import…").clicked() {
                             hv.actions.push(HomeAction::Import);
                         }
                     }
@@ -185,10 +249,48 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    if hv.show_trash {
+                    if hv.section == HomeSection::Trash {
                         trash_grid(ui, hv);
                     } else {
-                        recents_grid(ui, hv);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::ICON_GAP;
+                            let search_width = (ui.available_width() - 110.0).clamp(60.0, 220.0);
+                            ui.allocate_ui(egui::vec2(search_width, theme::CONTROL_HEIGHT), |ui| {
+                                super::workspace::search_field(
+                                    ui,
+                                    &mut hv.search,
+                                    "Search projects",
+                                );
+                            });
+                            let sort = if hv.sort_by_name {
+                                "Name"
+                            } else {
+                                "Last edited"
+                            };
+                            let sort = ui.add(
+                                super::workspace::disclosure_button(ui, RichText::new(sort))
+                                    .min_size(egui::vec2(0.0, theme::CONTROL_HEIGHT)),
+                            );
+                            egui::Popup::menu(&sort).show(|ui| {
+                                for (by_name, label) in [(false, "Last edited"), (true, "Name")] {
+                                    if ui
+                                        .selectable_value(&mut hv.sort_by_name, by_name, label)
+                                        .clicked()
+                                    {
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(theme::SECTION_GAP);
+                        if hv.section == HomeSection::Folders
+                            && (hv.folder.is_none() || hv.new_folder.is_some())
+                        {
+                            folder_list(ui, hv);
+                        }
+                        if hv.section != HomeSection::Folders || hv.folder.is_some() {
+                            recents_grid(ui, hv);
+                        }
                     }
                 });
         });
@@ -202,18 +304,20 @@ fn sidebar_item(
     selected: bool,
 ) -> bool {
     let p = theme::pal(ui);
-    let (row, resp) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+    let (row, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), theme::COMPACT_ROW_HEIGHT),
+        egui::Sense::click(),
+    );
     if selected {
-        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.pressed);
+        ui.painter().rect_filled(row, theme::ROW_RADIUS, p.selected);
     } else if resp.hovered() {
         ui.painter().rect_filled(row, theme::ROW_RADIUS, p.hover);
     }
     let ir = egui::Rect::from_center_size(
         egui::pos2(row.left() + 16.0, row.center().y),
-        egui::vec2(15.0, 15.0),
+        egui::Vec2::splat(theme::ROW_GLYPH),
     );
-    theme::paint_icon(ui.painter(), ir, icon, theme::accent());
+    theme::paint_icon(ui.painter(), ir, icon, p.icon_muted);
     ui.painter().text(
         egui::pos2(row.left() + 32.0, row.center().y),
         egui::Align2::LEFT_CENTER,
@@ -239,22 +343,72 @@ fn columns(ui: &Ui) -> usize {
         .max(1.0) as usize
 }
 
+fn folder_list(ui: &mut Ui, hv: &mut HomeView) {
+    if let Some(name) = &mut hv.new_folder {
+        let mut action = None;
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(name)
+                    .hint_text("Folder name")
+                    .desired_width(150.0),
+            );
+            let name = name.trim();
+            let valid = !name.is_empty()
+                && !hv
+                    .organization
+                    .folders
+                    .iter()
+                    .any(|folder| folder.eq_ignore_ascii_case(name));
+            let create = ui.add_enabled(valid, egui::Button::new("Create"));
+            if valid
+                && (create.clicked()
+                    || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
+            {
+                hv.actions.push(HomeAction::CreateFolder(name.to_owned()));
+                action = Some(());
+            }
+            if ui.button("Cancel").clicked() {
+                action = Some(());
+            }
+        });
+        if action.is_some() {
+            hv.new_folder = None;
+        }
+    }
+    if hv.folder.is_some() {
+        return;
+    }
+    let query = hv.search.trim().to_lowercase();
+    for folder in &hv.organization.folders {
+        if folder.to_lowercase().contains(&query)
+            && sidebar_item(ui, Icon::Folder, folder, None, false)
+        {
+            hv.folder = Some(folder.clone());
+            hv.search.clear();
+            break;
+        }
+    }
+    if hv.organization.folders.is_empty() && hv.new_folder.is_none() {
+        ui.label("No folders yet");
+    }
+}
+
 fn recents_grid(ui: &mut Ui, hv: &mut HomeView) {
     let p = theme::pal(ui);
-    if hv.entries.is_empty() {
+    if hv.entries.is_empty() && hv.section == HomeSection::Recents {
         ui.add_space(80.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("No projects yet").font(theme::semibold(17.0)));
+            ui.label(RichText::new("No projects yet").font(theme::semibold(theme::DOCUMENT_TITLE)));
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Projects are folders in your Documents, saved as you work.")
                     .color(p.secondary),
             );
-            ui.add_space(12.0);
+            ui.add_space(theme::SECTION_GAP);
             if ui
                 .add(
-                    egui::Button::new(RichText::new("New Project").color(Color32::WHITE))
-                        .fill(theme::accent()),
+                    egui::Button::new(RichText::new("New Project").color(p.primary_text))
+                        .fill(p.primary),
                 )
                 .clicked()
             {
@@ -263,8 +417,58 @@ fn recents_grid(ui: &mut Ui, hv: &mut HomeView) {
         });
         return;
     }
+    let query = hv.search.trim().to_lowercase();
+    let mut entries: Vec<_> = hv
+        .entries
+        .iter()
+        .filter(|e| {
+            let id = &e.manifest.id;
+            let location = hv.organization.locations.get(id);
+            let in_section = match hv.section {
+                HomeSection::Recents => location != Some(&HomeLocation::Draft),
+                HomeSection::Drafts => location == Some(&HomeLocation::Draft),
+                HomeSection::Folders => matches!(location, Some(HomeLocation::Folder(name)) if Some(name) == hv.folder.as_ref()),
+                HomeSection::Resources => hv.organization.resources.contains(id) && location != Some(&HomeLocation::Draft),
+                HomeSection::Trash => false,
+            };
+            in_section && e.manifest.name.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect();
+    if entries.is_empty() {
+        ui.label(if !query.is_empty() {
+            "No matching projects"
+        } else {
+            match hv.section {
+                HomeSection::Drafts => "No drafts yet",
+                HomeSection::Resources => "No resources yet. Add a project from its menu.",
+                _ => "No projects here yet",
+            }
+        });
+        return;
+    }
+    if hv.sort_by_name {
+        entries.sort_by_cached_key(|e| e.manifest.name.to_lowercase());
+    }
+    if hv.section != HomeSection::Recents {
+        project_grid(ui, hv, &entries);
+        return;
+    }
+    let (pinned, recent): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|e| hv.pins.contains(&e.manifest.id));
+    if !pinned.is_empty() {
+        ui.strong("Pinned");
+        project_grid(ui, hv, &pinned);
+        if !recent.is_empty() {
+            ui.strong("Projects");
+        }
+    }
+    project_grid(ui, hv, &recent);
+}
+
+fn project_grid(ui: &mut Ui, hv: &mut HomeView, entries: &[Entry]) {
     let cols = columns(ui);
-    let entries = hv.entries.clone();
     for row in entries.chunks(cols) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 20.0;
@@ -286,15 +490,7 @@ fn card_frame(
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(CARD_W, THUMB_H), egui::Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter();
-    painter.rect_filled(
-        rect,
-        theme::CARD_RADIUS,
-        if ui.visuals().dark_mode {
-            Color32::from_gray(0x1e)
-        } else {
-            Color32::from_rgb(0xee, 0xee, 0xf0)
-        },
-    );
+    painter.rect_filled(rect, theme::CARD_RADIUS, p.control);
     if let Some(t) = thumb.and_then(|t| hv.thumb(ui.ctx(), t)) {
         // Fit the thumbnail inside the card, centered.
         let [tw, th] = t.size();
@@ -395,6 +591,45 @@ fn card_menu(ui: &mut Ui, hv: &mut HomeView, e: &Entry) {
         hv.actions.push(HomeAction::Open(e.dir.clone()));
         ui.close();
     }
+    let pin_label = if hv.pins.contains(&e.manifest.id) {
+        "Unpin"
+    } else {
+        "Pin"
+    };
+    if ui.button(pin_label).clicked() {
+        hv.actions
+            .push(HomeAction::TogglePin(e.manifest.id.clone()));
+        ui.close();
+    }
+    let draft = hv.organization.locations.get(&e.manifest.id) == Some(&HomeLocation::Draft);
+    ui.menu_button("Move to", |ui| {
+        if ui.button("Drafts").clicked() {
+            hv.actions
+                .push(HomeAction::MoveProject(e.manifest.id.clone(), None));
+            ui.close();
+        }
+        for folder in &hv.organization.folders {
+            if ui.button(folder).clicked() {
+                hv.actions.push(HomeAction::MoveProject(
+                    e.manifest.id.clone(),
+                    Some(folder.clone()),
+                ));
+                ui.close();
+            }
+        }
+    });
+    if !draft {
+        let label = if hv.organization.resources.contains(&e.manifest.id) {
+            "Remove from Resources"
+        } else {
+            "Add to Resources"
+        };
+        if ui.button(label).clicked() {
+            hv.actions
+                .push(HomeAction::ToggleResource(e.manifest.id.clone()));
+            ui.close();
+        }
+    }
     if ui.button("Rename").clicked() {
         hv.renaming = Some((e.dir.clone(), e.manifest.name.clone()));
         ui.close();
@@ -415,7 +650,7 @@ fn trash_grid(ui: &mut Ui, hv: &mut HomeView) {
     if hv.trash.is_empty() {
         ui.add_space(80.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("Trash is empty").font(theme::semibold(17.0)));
+            ui.label(RichText::new("Trash is empty").font(theme::semibold(theme::DOCUMENT_TITLE)));
             ui.label(
                 RichText::new("Deleted projects stay here until you empty the trash.")
                     .color(p.secondary),

@@ -346,6 +346,50 @@ impl App {
                 HomeAction::DeleteForever(dir) => {
                     store.delete_forever(&dir).map_err(|e| e.to_string())
                 }
+                HomeAction::NewDraft => (|| {
+                    let (project, _) = store.create("Untitled draft").map_err(|e| e.to_string())?;
+                    store
+                        .update_home_organization(|home| {
+                            home.locations
+                                .insert(project.manifest.id, crate::project::HomeLocation::Draft);
+                        })
+                        .map_err(|e| e.to_string())?;
+                    self.open_project(&project.dir);
+                    Ok(())
+                })(),
+                HomeAction::CreateFolder(name) => store
+                    .update_home_organization(|home| {
+                        if !home
+                            .folders
+                            .iter()
+                            .any(|folder| folder.eq_ignore_ascii_case(&name))
+                        {
+                            home.folders.push(name);
+                            home.folders
+                                .sort_by_cached_key(|folder| folder.to_lowercase());
+                        }
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::MoveProject(id, folder) => store
+                    .update_home_organization(|home| {
+                        let location = folder.map_or(
+                            crate::project::HomeLocation::Draft,
+                            crate::project::HomeLocation::Folder,
+                        );
+                        if location == crate::project::HomeLocation::Draft {
+                            home.resources.remove(&id);
+                        }
+                        home.locations.insert(id, location);
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::ToggleResource(id) => store
+                    .update_home_organization(|home| {
+                        if !home.resources.remove(&id) {
+                            home.resources.insert(id);
+                        }
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::TogglePin(id) => store.toggle_home_pin(id).map_err(|e| e.to_string()),
                 HomeAction::EmptyTrash => store.empty_trash().map_err(|e| e.to_string()),
             };
             if let Err(e) = r {
@@ -567,7 +611,7 @@ impl App {
                     let n = items.len();
                     self.st.library.library.items.extend(items);
                     self.st.library.dirty = true;
-                    self.st.show_library = true;
+                    self.st.workspace.show_assets();
                     format!("Added {n} item(s) to the library")
                 }),
             "svg" | "excalidraw" | "json" => text().and_then(|t| {
@@ -651,6 +695,17 @@ impl App {
         for req in std::mem::take(&mut self.ed.requests) {
             match req {
                 AppRequest::Home => self.go_home(),
+                AppRequest::RenameProject(name) => {
+                    if let Some(project) = &mut self.session.project {
+                        let old_name = std::mem::replace(&mut project.manifest.name, name);
+                        if let Err(error) = project.write_manifest() {
+                            project.manifest.name = old_name;
+                            self.error(format!("Could not rename project: {error}"));
+                        } else {
+                            self.st.project_name = project.manifest.name.clone();
+                        }
+                    }
+                }
                 AppRequest::CommentMention {
                     recipients,
                     thread_id,

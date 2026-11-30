@@ -83,36 +83,43 @@ impl Painter {
         show_grid: bool,
     ) {
         let ppp = layout.output.pixels_per_point;
-        let offset = v2(layout.canvas.min.x as f64, layout.canvas.min.y as f64);
-        let frame = scene::workspace_canvas(
-            ed,
-            &mut self.cache,
-            offset,
-            show_grid,
-            layout.preview,
-            layout.light_canvas,
-        );
         let mut enc = device.create_command_encoder(&Default::default());
         let bg = if self.transparent {
-            [0.0; 4]
+            wgpu::Color::TRANSPARENT
         } else {
-            scene::CANVAS_BG.to_f32(1.0)
+            let [r, g, b, a] = scene::CANVAS_BG.to_f32(1.0);
+            wgpu::Color {
+                r: f64::from(r),
+                g: f64::from(g),
+                b: f64::from(b),
+                a: f64::from(a),
+            }
         };
-        self.canvas.render(
-            device,
-            queue,
-            &mut enc,
-            target,
-            size,
-            ppp,
-            &frame,
-            [
-                bg[0] as f64,
-                bg[1] as f64,
-                bg[2] as f64,
-                if self.transparent { 0.0 } else { 1.0 },
-            ],
-        );
+        // Home has no canvas, though the editor still holds the last document.
+        let load = if layout.canvas.is_positive() {
+            let offset = v2(layout.canvas.min.x as f64, layout.canvas.min.y as f64);
+            let frame = scene::workspace_canvas(
+                ed,
+                &mut self.cache,
+                offset,
+                show_grid,
+                layout.preview,
+                layout.light_canvas,
+            );
+            self.canvas.render(
+                device,
+                queue,
+                &mut enc,
+                target,
+                size,
+                ppp,
+                &frame,
+                [bg.r, bg.g, bg.b, bg.a],
+            );
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(bg)
+        };
 
         let mut out = layout.output;
         let prims = ctx.tessellate(out.shapes, ppp);
@@ -133,7 +140,7 @@ impl Painter {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load,
                             store: wgpu::StoreOp::Store,
                         },
                     })],

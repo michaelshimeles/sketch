@@ -70,6 +70,7 @@ struct GenerateDraft {
 #[derive(Default)]
 pub struct WorkspaceUi {
     left_tab: LeftTab,
+    project_rename: Option<String>,
     right_tab: RightTab,
     agent_view: AgentView,
     generate: Option<GenerateDraft>,
@@ -82,6 +83,15 @@ pub struct WorkspaceUi {
 }
 
 impl WorkspaceUi {
+    pub fn show_assets(&mut self) {
+        self.left_tab = LeftTab::Assets;
+        self.collapsed = false;
+    }
+
+    pub(super) fn assets_open(&self) -> bool {
+        self.left_tab == LeftTab::Assets && !self.collapsed
+    }
+
     pub(super) fn show_layers(&mut self) {
         self.left_tab = LeftTab::Design;
         self.collapsed = false;
@@ -350,7 +360,14 @@ fn float_frame(ui: &Ui) -> Frame {
 fn project_button(ui: &mut Ui, name: &str, state: Option<&str>, width: f32) -> Response {
     let p = theme::pal(ui);
     let height = if state.is_some() { 40.0 } else { CONTROL_H };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(width, height),
+        if state.is_some() {
+            Sense::hover()
+        } else {
+            Sense::click()
+        },
+    );
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     if !touch_active(ui) && (resp.hovered() || resp.has_focus()) {
         ui.painter()
@@ -437,8 +454,40 @@ fn left_header(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             st.save_state.clone()
         };
         let width = ui.available_width() - CONTROL_H - theme::ROW_GAP;
-        let doc = project_button(ui, &name, Some(&state), width);
-        project_menu(&doc, ed, st);
+        if let Some(rename) = &mut st.workspace.project_rename {
+            let response = ui.add_sized(
+                vec2(width, 40.0),
+                egui::TextEdit::singleline(rename)
+                    .hint_text("Project name")
+                    .id_source("project-rename"),
+            );
+            let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if let Some(save) = super::finish_rename(ui, &response, escape) {
+                let rename = st.workspace.project_rename.take().unwrap();
+                let rename = rename.trim();
+                if save && !rename.is_empty() && rename != name {
+                    ed.requests
+                        .push(AppRequest::RenameProject(rename.to_owned()));
+                }
+            }
+        } else {
+            let doc = project_button(ui, &name, Some(&state), width);
+            let split = doc.rect.right() - theme::TOOL_GLYPH - 12.0;
+            let title = Rect::from_min_max(doc.rect.min, pos2(split, doc.rect.bottom()));
+            let chevron = Rect::from_min_max(pos2(split, doc.rect.top()), doc.rect.max);
+            let title = ui.interact(title, doc.id.with("title"), Sense::click());
+            if ed.project_dir.is_some()
+                && title
+                    .on_hover_text("Double-click to rename project")
+                    .double_clicked()
+            {
+                st.workspace.project_rename = Some(name);
+                ui.ctx().request_repaint();
+            }
+            let menu = ui.interact(chevron, doc.id.with("menu"), Sense::click());
+            menu.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Project menu"));
+            project_menu(&menu, ed, st);
+        }
         if icon_control(
             ui,
             Icon::Sidebar,
@@ -541,7 +590,13 @@ fn left_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     body.set_clip_rect(body.max_rect().intersect(ui.clip_rect()));
     match st.workspace.left_tab {
         LeftTab::Design => {
-            search_field(&mut body, &mut st.workspace.search, compact);
+            let hint = if compact {
+                "Search"
+            } else {
+                "Search pages and layers"
+            };
+            search_field(&mut body, &mut st.workspace.search, hint);
+            body.add_space(theme::SECTION_GAP);
             layers(&mut body, ed, st, compact);
         }
         LeftTab::Theme => inspector::tokens_panel(&mut body, ed),
@@ -576,7 +631,7 @@ fn left_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     });
 }
 
-fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
+pub(super) fn search_field(ui: &mut Ui, query: &mut String, hint: &str) {
     let p = theme::pal(ui);
     Frame::NONE
         .fill(p.field)
@@ -590,11 +645,6 @@ fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
                     .allocate_exact_size(vec2(theme::TOOL_GLYPH, CONTROL_H - 8.0), Sense::hover())
                     .0;
                 theme::paint_icon(ui.painter(), r, Icon::Search, p.icon_muted);
-                let hint = if compact {
-                    "Search"
-                } else {
-                    "Search pages and layers"
-                };
                 let edit = ui.add(
                     egui::TextEdit::singleline(query)
                         .hint_text(hint)
@@ -607,7 +657,6 @@ fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
                 }
             });
         });
-    ui.add_space(theme::SECTION_GAP);
 }
 
 fn right_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {

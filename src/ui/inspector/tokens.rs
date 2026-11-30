@@ -21,7 +21,10 @@ fn text_cell(ui: &mut Ui, salt: &str, current: &str, width: f32) -> Option<Strin
         .unwrap_or_else(|| current.to_string());
     let r = ui.add_sized(
         egui::vec2(width, 20.0),
-        egui::TextEdit::singleline(&mut buf).font(egui::TextStyle::Monospace),
+        egui::TextEdit::singleline(&mut buf)
+            .font(egui::TextStyle::Monospace)
+            .horizontal_align(egui::Align::Center)
+            .vertical_align(egui::Align::Center),
     );
     if r.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, buf.clone()));

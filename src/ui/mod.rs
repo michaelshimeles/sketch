@@ -42,7 +42,6 @@ pub struct UiState {
     pub pages: pages::PagesUi,
     pub library: library::LibraryUi,
     /// Left sidebar shows the library instead of the layers.
-    pub show_library: bool,
     pub comments: comments::CommentsUi,
     pub palette: palette::PaletteUi,
     pub preview: bool,
@@ -135,7 +134,6 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
             UiEvent::Rename(id) => {
                 if let Some(n) = ed.doc.get(id) {
                     st.renaming = Some((id, n.name.clone()));
-                    st.show_library = false;
                     st.workspace.show_layers();
                 }
             }
@@ -230,29 +228,11 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     let p = theme::pal(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 8.0 };
-        // 0 layers, 1 library. Comments live in the inspector's Agent tab.
-        let tab = usize::from(st.show_library);
-        for (i, label) in ["Layers", "Library"].into_iter().enumerate() {
-            let on = tab == i;
-            let r = ui.add(
-                egui::Label::new(
-                    RichText::new(label)
-                        .font(if on {
-                            theme::semibold(theme::CONTROL_LABEL)
-                        } else {
-                            egui::FontId::proportional(theme::CONTROL_LABEL)
-                        })
-                        .color(if on { p.text } else { p.secondary }),
-                )
-                .sense(egui::Sense::click()),
-            );
-            if r.clicked() {
-                st.show_library = i == 1;
-            }
-        }
-        if st.show_library {
-            return;
-        }
+        ui.label(
+            RichText::new("Layers")
+                .font(theme::semibold(theme::CONTROL_LABEL))
+                .color(p.text),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let some = !ed.selection.is_empty();
@@ -273,10 +253,6 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
         });
     });
     ui.add_space(2.0);
-    if st.show_library {
-        library::panel(ui, ed, st);
-        return;
-    }
     let filter = (!query.is_empty()).then(|| {
         let mut visible = HashSet::new();
         for node in ed
@@ -661,7 +637,7 @@ fn layer_row(
             }
         }
     }
-    let glyph = sq(glyph_left, theme::ROW_GLYPH);
+    let glyph = sq(glyph_left, theme::ROW_GLYPH).shrink(1.5);
     if !paint_vector_glyph(ui.painter(), glyph, ed, &n, fg2) {
         theme::paint_icon(ui.painter(), glyph, node_icon(ed, &n), fg2);
     }

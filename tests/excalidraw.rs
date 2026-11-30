@@ -461,9 +461,9 @@ fn m4_whiteboard_screenshot() {
     let mut st = UiState {
         project_name: "Retro board".into(),
         save_state: "Saved".into(),
-        show_library: true,
         ..Default::default()
     };
+    st.workspace.show_assets();
     st.library.library = sketch_rs::library::starter();
     let img = frame::capture(g, &mut e, &mut st, [1600.0, 1000.0], 2.0, |ed| {
         let b = ed.doc.content_bounds().unwrap();
