@@ -7,8 +7,8 @@ use crate::editor::vector_ops::BoolOp;
 use crate::editor::{AppRequest, Editor};
 use crate::geom::v2;
 use crate::model::{
-    Align, AutoLayout, BlendMode, Cap, Color, Constraint, Direction, ImageMode, Join, Node, NodeId,
-    NodeKind, Paint, Sizing, Stop, StrokeAlign, TextAlign,
+    Align, AutoLayout, BlendMode, Cap, Color, Constraint, Direction, ImageMode, Join, LineStyle,
+    Node, NodeId, NodeKind, Outline, Paint, Shadow, Sizing, Stop, StrokeAlign, TextAlign,
 };
 use crate::theme;
 use egui::{RichText, Ui};
@@ -434,6 +434,17 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             ) {
                 separator(ui);
                 stroke(ui, ed, &ids, &first);
+            }
+            // Outline and shadows follow Paper's panel order: after the border.
+            if crate::render::draw::is_area(&first)
+                && !matches!(first.kind, NodeKind::Stroke { .. })
+            {
+                separator(ui);
+                outline_section(ui, ed, &ids, &first);
+                separator(ui);
+                shadow_section(ui, ed, &ids, &first, false);
+                separator(ui);
+                shadow_section(ui, ed, &ids, &first, true);
             }
             if matches!(first.kind, NodeKind::Connector { .. }) {
                 separator(ui);
@@ -1658,7 +1669,9 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
 
 fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let s = &first.style;
-    section_header(ui, "Stroke", |ui| {
+    // Boxes get CSS border vocabulary, as in Paper; other shapes keep "Stroke".
+    let boxy = matches!(first.kind, NodeKind::Rect | NodeKind::Frame { .. });
+    section_header(ui, if boxy { "Border" } else { "Stroke" }, |ui| {
         if s.stroke.is_some() {
             if add_remove(ui, false, "Remove stroke") {
                 apply(ed, "stroke", ids, |n| n.style.stroke = None);
@@ -1674,9 +1687,14 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             apply(ed, "stroke", ids, |n| n.style.stroke = Some(nc));
         }
     });
+    if boxy {
+        border_widths(ui, ed, ids, first);
+    }
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
-        if let Some(v) = num_field(ui, ed, "Weight", s.stroke_width, 0.1, 0.0..=500.0, w) {
+        if s.stroke_sides.is_none()
+            && let Some(v) = num_field(ui, ed, "Weight", s.stroke_width, 0.1, 0.0..=500.0, w)
+        {
             apply(ed, "stroke width", ids, |n| n.style.stroke_width = v);
         }
         let al = [
@@ -1684,7 +1702,10 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             (StrokeAlign::Center, "Center"),
             (StrokeAlign::Outside, "Outside"),
         ];
-        if let Some(v) = combo(ui, "salign", s.stroke_align, &al, w) {
+        // Per-side borders always sit inside the box, as CSS borders do.
+        if s.stroke_sides.is_none()
+            && let Some(v) = combo(ui, "salign", s.stroke_align, &al, w)
+        {
             apply(ed, "stroke align", ids, |n| n.style.stroke_align = v);
         }
     });
@@ -1794,4 +1815,205 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             }
         });
     }
+}
+
+/// Per-side border widths for boxes: one toggle splits the weight into top, right, bottom
+/// and left (CSS `border-*-width`).
+fn border_widths(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+    let s = &first.style;
+    let sides = s.stroke_sides;
+    if let Some(sw) = sides {
+        grid_row(ui, |ui| {
+            let w = ((ui.available_width() - FIELD_H - GAP * 4.0) / 4.0).floor();
+            for (i, p) in ["T", "R", "B", "L"].iter().enumerate() {
+                if let Some(v) = num_field(ui, ed, p, sw[i], 0.1, 0.0..=500.0, w) {
+                    apply(ed, "stroke width", ids, |n| {
+                        let mut a = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
+                        a[i] = v;
+                        n.style.stroke_sides = Some(a);
+                    });
+                }
+            }
+            if icon_btn(ui, theme::Icon::Corners, true, "Same width on every side") {
+                apply(ed, "stroke width", ids, |n| {
+                    if let Some(a) = n.style.stroke_sides.take() {
+                        n.style.stroke_width = a.iter().copied().fold(0.0, f64::max);
+                    }
+                });
+            }
+        });
+    } else {
+        ui.horizontal(|ui| {
+            caption(ui, "Width per side");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_btn(ui, theme::Icon::Corners, false, "Set each side's width") {
+                    apply(ed, "stroke width", ids, |n| {
+                        n.style.stroke_sides = Some([n.style.stroke_width; 4]);
+                        n.style.stroke_align = StrokeAlign::Inside;
+                    });
+                }
+            });
+        });
+    }
+}
+
+/// The eye toggle that hides a row without removing it, as in Paper.
+fn visibility(ui: &mut Ui, visible: bool) -> bool {
+    let icon = if visible {
+        theme::Icon::Eye
+    } else {
+        theme::Icon::EyeSlash
+    };
+    theme::icon_button(ui, icon, FIELD_H, false)
+        .on_hover_text(if visible { "Hide" } else { "Show" })
+        .clicked()
+}
+
+const LINE_STYLES: [(LineStyle, &str); 3] = [
+    (LineStyle::Solid, "Solid"),
+    (LineStyle::Dashed, "Dashed"),
+    (LineStyle::Dotted, "Dotted"),
+];
+
+/// CSS outline: a line outside the box that takes no layout space.
+fn outline_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+    let o = first.style.outline;
+    let set = |ed: &mut Editor, f: &dyn Fn(&mut Outline)| {
+        apply(ed, "outline", ids, |n| {
+            if let Some(o) = &mut n.style.outline {
+                f(o);
+                // Editing a hidden outline shows it again.
+                o.visible = true;
+            }
+        });
+    };
+    section_header(ui, "Outline", |ui| {
+        if o.is_some() {
+            if add_remove(ui, false, "Remove outline") {
+                apply(ed, "outline", ids, |n| n.style.outline = None);
+            }
+        } else if add_remove(ui, true, "Add outline") {
+            apply(ed, "outline", ids, |n| {
+                n.style.outline = Some(Outline::default())
+            });
+        }
+    });
+    let Some(o) = o else { return };
+    grid_row(ui, |ui| {
+        let w = ui.available_width() - FIELD_H - GAP;
+        if let Some(c) = color_chip(ui, ed, o.color, w, None).color {
+            set(ed, &|o| o.color = c);
+        }
+        if visibility(ui, o.visible) {
+            apply(ed, "outline", ids, |n| {
+                if let Some(o) = &mut n.style.outline {
+                    o.visible = !o.visible;
+                }
+            });
+        }
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = num_field(ui, ed, "Width", o.width, 0.1, 0.0..=500.0, w) {
+            set(ed, &|o| o.width = v);
+        }
+        if let Some(v) = num_field(ui, ed, "Offset", o.offset, 0.1, -500.0..=500.0, w) {
+            set(ed, &|o| o.offset = v);
+        }
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = combo(ui, "outline-style", o.style, &LINE_STYLES, w) {
+            set(ed, &|o| o.style = v);
+        }
+    });
+}
+
+/// Shadow (outer) or Inner shadow: CSS `box-shadow` entries, listed top first.
+fn shadow_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, inset: bool) {
+    let (title, noun) = if inset {
+        ("Inner shadow", "inner shadow")
+    } else {
+        ("Shadow", "shadow")
+    };
+    section_header(ui, title, |ui| {
+        if add_remove(ui, true, &format!("Add {noun}")) {
+            apply(ed, "shadows", ids, |n| {
+                let s = if inset {
+                    Shadow {
+                        inset: true,
+                        y: 2.0,
+                        blur: 4.0,
+                        ..Shadow::default()
+                    }
+                } else {
+                    Shadow::default()
+                };
+                // New entries go on top, like a new fill.
+                n.style.shadows.insert(0, s);
+            });
+        }
+    });
+    let list: Vec<(usize, Shadow)> = first
+        .style
+        .shadows
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, s)| s.inset == inset)
+        .collect();
+    for (i, sh) in list {
+        ui.push_id(("shadow", inset, i), |ui| {
+            shadow_row(ui, ed, ids, i, &sh, noun)
+        });
+    }
+}
+
+fn shadow_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], i: usize, sh: &Shadow, noun: &str) {
+    let set = |ed: &mut Editor, f: &dyn Fn(&mut Shadow)| {
+        apply(ed, "shadows", ids, |n| {
+            if let Some(s) = n.style.shadows.get_mut(i) {
+                f(s);
+                s.visible = true;
+            }
+        });
+    };
+    grid_row(ui, |ui| {
+        let w = ui.available_width() - (FIELD_H + GAP) * 2.0;
+        if let Some(c) = color_chip(ui, ed, sh.color, w, None).color {
+            set(ed, &|s| s.color = c);
+        }
+        if visibility(ui, sh.visible) {
+            apply(ed, "shadows", ids, |n| {
+                if let Some(s) = n.style.shadows.get_mut(i) {
+                    s.visible = !s.visible;
+                }
+            });
+        }
+        if add_remove(ui, false, &format!("Remove {noun}")) {
+            apply(ed, "shadows", ids, |n| {
+                if i < n.style.shadows.len() {
+                    n.style.shadows.remove(i);
+                }
+            });
+        }
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = num_field(ui, ed, "X", sh.x, 0.5, -1e4..=1e4, w) {
+            set(ed, &|s| s.x = v);
+        }
+        if let Some(v) = num_field(ui, ed, "Y", sh.y, 0.5, -1e4..=1e4, w) {
+            set(ed, &|s| s.y = v);
+        }
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = num_field(ui, ed, "Blur", sh.blur, 0.5, 0.0..=250.0, w) {
+            set(ed, &|s| s.blur = v);
+        }
+        if let Some(v) = num_field(ui, ed, "Spread", sh.spread, 0.5, -250.0..=250.0, w) {
+            set(ed, &|s| s.spread = v);
+        }
+    });
 }
