@@ -228,14 +228,16 @@ fn editing_tools_update_move_duplicate_and_delete() {
     let up = call(
         &mut h,
         "update_styles",
-        json!({"updates": [{"nodeIds": [a.clone()], "styles": {"backgroundColor": "linear-gradient(90deg, red, blue)", "boxShadow": "0 1px 2px black", "sketch": true, "roughness": 2}}]}),
+        json!({"updates": [{"nodeIds": [a.clone()], "styles": {"backgroundColor": "linear-gradient(90deg, red, blue)", "boxShadow": "0 1px 2px black", "filter": "blur(2px)", "transform": "rotate(5deg)", "sketch": true, "roughness": 2}}]}),
     );
     assert_eq!(up["updated"], 1);
     assert_eq!(
         up["ignoredStyles"][a.as_str().unwrap()],
-        json!(["boxShadow"])
+        json!(["transform"])
     );
     let an = h.ed.doc.get(num(&a)).unwrap();
+    assert_eq!(an.style.filters.len(), 1);
+    assert_eq!(an.style.shadows.len(), 1);
     assert!(matches!(an.style.fills[0], Paint::Linear { .. }));
     assert_eq!(an.style.rough.unwrap().roughness, 2.0);
 
@@ -847,4 +849,73 @@ async fn named_listeners_deliver_to_their_own_host() {
     }
     running.stop();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unmapped_css_is_kept_reported_and_read_back() {
+    let mut h = host();
+    let ab = call(
+        &mut h,
+        "create_artboard",
+        json!({"name": "A", "styles": {"width": "300px", "height": "200px", "transform": "scale(1)"}}),
+    );
+    assert_eq!(ab["ignoredStyles"], json!(["transform"]));
+    let r = call(
+        &mut h,
+        "write_html",
+        json!({"targetNodeId": ab["id"], "mode": "insert-children",
+               "html": "<div style=\"width:50px;height:50px;background:red;user-select:text\"></div>"}),
+    );
+    let d = r["createdNodeIds"][0].clone();
+    assert_eq!(r["ignoredStyles"], json!(["userSelect"]));
+
+    let up = call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [d.clone()], "styles": {"transform": "rotate(5deg)", "backgroundColor": "blue"}}]}),
+    );
+    assert_eq!(
+        up["ignoredStyles"][d.as_str().unwrap()],
+        json!(["transform"])
+    );
+    let kept = h.ed.doc.get(num(&d)).unwrap().style.other_css.clone();
+    assert_eq!(
+        kept,
+        vec![
+            ("userSelect".to_string(), "text".to_string()),
+            ("transform".to_string(), "rotate(5deg)".to_string())
+        ]
+    );
+    let cs = call(
+        &mut h,
+        "get_computed_styles",
+        json!({"nodeIds": [d.clone()]}),
+    );
+    let text = cs.to_string();
+    assert!(text.contains("rotate(5deg)"), "{text}");
+    let jsx = call(&mut h, "get_jsx", json!({"nodeId": d.clone()}));
+    assert!(jsx.to_string().contains("rotate(5deg)"), "{jsx}");
+
+    // Setting it again replaces; `none` removes it and counts as handled.
+    call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [d.clone()], "styles": {"transform": "scale(2)"}}]}),
+    );
+    assert_eq!(
+        h.ed.doc.get(num(&d)).unwrap().style.other_css[1].1,
+        "scale(2)"
+    );
+    let up = call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [d.clone()], "styles": {"transform": "none"}}]}),
+    );
+    assert!(up.get("ignoredStyles").is_none(), "{up}");
+    assert_eq!(h.ed.doc.get(num(&d)).unwrap().style.other_css.len(), 1);
+    // It survives a save and reload of the layer.
+    let style = h.ed.doc.get(num(&d)).unwrap().style.clone();
+    let back: sketch_rs::model::Style =
+        serde_json::from_str(&serde_json::to_string(&style).unwrap()).unwrap();
+    assert_eq!(back.other_css, style.other_css);
 }

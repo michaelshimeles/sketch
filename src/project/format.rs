@@ -7,7 +7,7 @@
 
 use crate::comments::Comments;
 use crate::geom::Camera;
-use crate::model::{Document, Node, NodeId};
+use crate::model::{Color, Document, Node, NodeId};
 use crate::tokens::Tokens;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -144,6 +144,9 @@ struct PageFile {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<Camera>,
+    /// Canvas color chosen for this page; absent when it follows the app setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<Color>,
     next_id: u64,
     root: Vec<NodeId>,
     nodes: Vec<Node>,
@@ -192,6 +195,7 @@ pub fn page_to_json(p: &PageData) -> String {
         id: p.id.clone(),
         name: p.name.clone(),
         camera: p.camera,
+        background: p.doc.background,
         next_id: p.doc.next_id,
         root: p.doc.root.clone(),
         nodes,
@@ -211,6 +215,7 @@ pub fn page_from_json(s: &str) -> Result<PageData, FormatError> {
         nodes,
         root: f.root,
         next_id: f.next_id.max(max_id + 1),
+        background: f.background,
     };
     doc.validate().map_err(FormatError::Invalid)?;
     Ok(PageData {
@@ -291,6 +296,25 @@ mod tests {
         let back = page_from_json(&s).unwrap();
         assert_eq!(back, p);
         assert_eq!(page_to_json(&back), s);
+    }
+
+    #[test]
+    fn page_color_round_trips_and_stays_out_of_files_without_one() {
+        let mut doc = Document::default();
+        let p = |doc: &Document| PageData {
+            id: "abc".into(),
+            name: "Plan".into(),
+            doc: Document {
+                name: "Plan".into(),
+                ..doc.clone()
+            },
+            camera: None,
+        };
+        assert!(!page_to_json(&p(&doc)).contains("background"));
+        doc.background = Some(Color::rgb(0x12, 0x34, 0x56));
+        let s = page_to_json(&p(&doc));
+        assert!(s.contains("\"background\": \"#123456\""));
+        assert_eq!(page_from_json(&s).unwrap(), p(&doc));
     }
 
     #[test]

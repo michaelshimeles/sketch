@@ -21,6 +21,8 @@ pub enum UiEvent {
         node: Option<NodeId>,
         world: crate::geom::V2,
     },
+    /// Ask for the prompt of an image box drawn with the Generate tool.
+    GeneratePrompt(NodeId),
 }
 
 impl Editor {

@@ -611,3 +611,54 @@ fn wrap_in_frame_groups_siblings() {
     assert_eq!(rect_of(&e, f), Rect::new(100.0, 100.0, 350.0, 250.0));
     assert_eq!(rect_of(&e, b).min(), v2(400.0, 300.0));
 }
+
+#[test]
+fn page_color_is_one_undo_step_and_reset_follows_the_app() {
+    let mut e = ed();
+    assert_eq!(e.doc.background, None);
+    // A drag through the color picker sends several values; they coalesce.
+    for v in [0x10, 0x20, 0x30] {
+        e.set_page_background(Some(Color::rgb(v, v, v)));
+    }
+    assert_eq!(e.doc.background, Some(Color::rgb(0x30, 0x30, 0x30)));
+    assert_eq!(e.history.undo_len(), 1);
+    e.undo();
+    assert_eq!(e.doc.background, None);
+    e.redo();
+    assert_eq!(e.doc.background, Some(Color::rgb(0x30, 0x30, 0x30)));
+    e.history.seal();
+    e.set_page_background(None);
+    assert_eq!(e.doc.background, None);
+    e.undo();
+    assert_eq!(e.doc.background, Some(Color::rgb(0x30, 0x30, 0x30)));
+}
+
+#[test]
+fn clicking_empty_canvas_asks_for_page_styles_but_a_marquee_does_not() {
+    let mut e = ed();
+    down(&mut e, 500.0, 400.0, 0.0);
+    up(&mut e, 500.0, 400.0, 50.0);
+    assert!(e.page_clicked);
+
+    e.page_clicked = false;
+    drag(&mut e, (100.0, 100.0), (300.0, 300.0), 1000.0);
+    assert!(!e.page_clicked);
+}
+
+#[test]
+fn generate_tool_leaves_a_placeholder_box_and_asks_for_a_prompt() {
+    let mut e = ed();
+    e.run(shortcuts::Action::Tool(Tool::Generate));
+    down(&mut e, 200.0, 150.0, 0.0);
+    up(&mut e, 200.0, 150.0, 40.0);
+    let id = e.selection[0];
+    let n = e.doc.get(id).unwrap();
+    assert_eq!(n.name, "Generated image");
+    assert!(matches!(n.kind, NodeKind::Rect));
+    assert_eq!((n.rect.w, n.rect.h), (256.0, 256.0));
+    assert_eq!(e.tool, Tool::Select);
+    assert!(e.ui_events.contains(&commands::UiEvent::GeneratePrompt(id)));
+
+    e.undo();
+    assert!(e.doc.get(id).is_none());
+}

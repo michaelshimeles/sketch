@@ -109,6 +109,34 @@ pub struct Style {
     /// Hand-drawn (rough.js style) rendering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rough: Option<super::rough::Rough>,
+    /// Per-side stroke widths (top, right, bottom, left) for boxes, as CSS `border-*-width`.
+    /// When set, they replace `stroke_width` and the stroke is drawn inside the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_sides: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<super::Outline>,
+    /// Shadows in CSS order: the first is drawn on top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadows: Vec<super::Shadow>,
+    /// Per-side stroke colors (top, right, bottom, left); `stroke` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_side_colors: Option<[Color; 4]>,
+    /// CSS `filter`, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<super::Filter>,
+    /// CSS `backdrop-filter`, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backdrop_filters: Vec<super::Filter>,
+    /// Text layers: CSS `-webkit-text-stroke`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_stroke: Option<super::TextStroke>,
+    /// Frames: layout guides drawn over the frame on the canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<super::Guide>,
+    /// CSS declarations no other property holds (property, value), kept so agents' styles
+    /// survive a round trip and show in the Other styles section.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_css: Vec<(String, String)>,
 }
 
 fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -130,6 +158,15 @@ impl Default for Style {
             opacity: 1.0,
             blend: BlendMode::Normal,
             rough: None,
+            stroke_sides: None,
+            outline: None,
+            shadows: Vec::new(),
+            stroke_side_colors: None,
+            filters: Vec::new(),
+            backdrop_filters: Vec::new(),
+            text_stroke: None,
+            guides: Vec::new(),
+            other_css: Vec::new(),
         }
     }
 }

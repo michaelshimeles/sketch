@@ -16,7 +16,7 @@ pub mod whiteboard;
 use crate::geom::{Camera, Rect, V2, next_zoom_step, v2};
 use crate::history::{History, Recording, Tx};
 use crate::ink::{self, InkBuilder};
-use crate::model::{Color, Document, Node, NodeId, NodeKind, StrokePoint, TextAlign};
+use crate::model::{Color, Document, Node, NodeId, NodeKind, Paint, StrokePoint, TextAlign};
 use crate::text;
 pub use input::{Button, InputEvent, Key, Modifiers};
 pub use pages::{PageSlot, PageStash};
@@ -43,10 +43,13 @@ pub enum Tool {
     Laser,
     /// Pin a comment thread to a layer or a spot on the page.
     Comment,
+    /// Draw the box an AI-generated image will fill, then describe it. No image model is
+    /// connected yet, so the box stays a placeholder.
+    Generate,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 17] = [
+    pub const ALL: [Tool; 18] = [
         Tool::Select,
         Tool::Hand,
         Tool::Frame,
@@ -64,10 +67,11 @@ impl Tool {
         Tool::Eraser,
         Tool::Laser,
         Tool::Comment,
+        Tool::Generate,
     ];
     pub fn label(self) -> &'static str {
         match self {
-            Tool::Select => "Select",
+            Tool::Select => "Move",
             Tool::Hand => "Hand",
             Tool::Frame => "Frame",
             Tool::Rect => "Rectangle",
@@ -84,6 +88,7 @@ impl Tool {
             Tool::Eraser => "Eraser",
             Tool::Laser => "Laser pointer",
             Tool::Comment => "Comment",
+            Tool::Generate => "Generate image",
         }
     }
     pub fn shortcut(self) -> &'static str {
@@ -105,6 +110,7 @@ impl Tool {
             Tool::Eraser => "E",
             Tool::Laser => "K",
             Tool::Comment => "C",
+            Tool::Generate => "G",
         }
     }
 }
@@ -120,6 +126,7 @@ pub enum AppRequest {
     CopyAsPng,
     /// Back to the projects home screen.
     Home,
+    RenameProject(String),
     New,
     Open,
     Save,
@@ -140,6 +147,17 @@ pub enum AppRequest {
     },
     /// Open a file (a comment attachment) in its default app.
     OpenFile(PathBuf),
+    /// Start recording the selected layer to video, at 1x or 2x, `fps` frames per second,
+    /// for at most `max_ms`.
+    RecordVideo {
+        scale: u8,
+        fps: u32,
+        max_ms: i64,
+    },
+    /// Stop recording, finish the file in the background, then ask where to save the video.
+    StopVideo,
+    /// Ask again where to save the last recording, after a cancelled save.
+    SaveLastVideo,
 }
 
 #[derive(Debug, Clone)]
@@ -247,6 +265,8 @@ pub struct Editor {
     pub ink_smoothing: f64,
     pub ink_color: Color,
     pub snapping: bool,
+    /// Whether frames draw their layout guides on the canvas (View menu).
+    pub show_guides: bool,
     pub file_path: Option<PathBuf>,
     pub requests: Vec<AppRequest>,
     pub status: String,
@@ -267,6 +287,9 @@ pub struct Editor {
     pub doc_stamp: u64,
     /// Fit the camera to the content once the real viewport size is known.
     pub pending_fit: bool,
+    /// A click landed on empty canvas and left nothing selected. The UI shows the
+    /// page's styles and clears the flag.
+    pub page_clicked: bool,
     /// Pages of the open project; the active one's content is `doc`/`history`/`camera`.
     pub pages: Vec<PageSlot>,
     pub active_page: usize,
@@ -342,6 +365,7 @@ impl Editor {
             ink_smoothing: 0.5,
             ink_color: Color::INK,
             snapping: true,
+            show_guides: true,
             file_path: None,
             requests: Vec::new(),
             status: String::new(),
@@ -356,6 +380,7 @@ impl Editor {
             revision: 0,
             doc_stamp: next_stamp(),
             pending_fit: false,
+            page_clicked: false,
             pages: vec![PageSlot::new(&name)],
             active_page: 0,
             meta_dirty: false,
@@ -412,6 +437,17 @@ impl Editor {
         {
             self.revision += 1;
         }
+    }
+
+    /// Set the page's canvas color as one undo step; repeated edits (dragging in the
+    /// color picker) coalesce. None goes back to the app's canvas setting.
+    pub fn set_page_background(&mut self, color: Option<Color>) {
+        if self.doc.background == color {
+            return;
+        }
+        self.edit_coalescing("Change page color", "page-background", |tx| {
+            tx.set_background(color)
+        });
     }
 
     /// Run one edit as a complete transaction.
@@ -489,6 +525,7 @@ impl Editor {
             ink_smoothing: self.ink_smoothing,
             ink_color: self.ink_color,
             snapping: self.snapping,
+            show_guides: self.show_guides,
             clipboard: std::mem::take(&mut self.clipboard),
             clipboard_roots: std::mem::take(&mut self.clipboard_roots),
             clipboard_page: self.clipboard_page.take(),
@@ -599,6 +636,52 @@ impl Editor {
         out
     }
 
+    /// Visible guide lines of the frames that hold `ids`, for snapping. Hidden guides, guides of
+    /// other frames and guides of rotated frames (their lines aren't axis aligned) don't count.
+    fn guide_lines(&self, ids: &[NodeId]) -> (Vec<snap::Line>, Vec<snap::Line>) {
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        if !self.show_guides {
+            return (xs, ys);
+        }
+        let mut frames: Vec<NodeId> = Vec::new();
+        for id in ids {
+            let mut cur = self.doc.get(*id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                let Some(n) = self.doc.get(p) else { break };
+                if n.is_frame() {
+                    if !frames.contains(&p) {
+                        frames.push(p);
+                    }
+                    break;
+                }
+                cur = n.parent;
+            }
+        }
+        for f in frames {
+            let Some(n) = self.doc.get(f) else { continue };
+            if crate::render::guides::frame_angle(n) != 0.0 {
+                continue;
+            }
+            let Some(wr) = self.doc.world_rect(f) else {
+                continue;
+            };
+            for g in n.style.guides.iter().filter(|g| g.visible) {
+                let (gx, gy) = crate::render::guides::snap_lines(g, &wr);
+                xs.extend(gx.into_iter().map(|pos| snap::Line {
+                    pos,
+                    lo: wr.y,
+                    hi: wr.bottom(),
+                }));
+                ys.extend(gy.into_iter().map(|pos| snap::Line {
+                    pos,
+                    lo: wr.x,
+                    hi: wr.right(),
+                }));
+            }
+        }
+        (xs, ys)
+    }
+
     /// Topmost frame (deepest first) containing world point `p`, excluding `exclude` subtrees.
     pub fn frame_at(&self, p: V2, exclude: &[NodeId]) -> Option<NodeId> {
         let excluded: Vec<NodeId> = exclude
@@ -625,8 +708,7 @@ impl Editor {
                     return None;
                 }
                 let sr = self.camera.world_rect_to_screen(&self.doc.world_rect(*id)?);
-                let w = text::layout(&n.name, 12.0, None, TextAlign::Left).width;
-                Some((*id, hit::frame_label_rect(&sr, w.min(sr.w.max(24.0)))))
+                Some((*id, hit::frame_label_rect(&sr)))
             })
             .collect()
     }
@@ -813,6 +895,7 @@ impl Editor {
             }
             Tool::Frame
             | Tool::Rect
+            | Tool::Generate
             | Tool::Ellipse
             | Tool::Diamond
             | Tool::Polygon
@@ -826,7 +909,7 @@ impl Editor {
                 let origin = self.doc.parent_origin(parent);
                 let kind = match self.tool {
                     Tool::Frame => NodeKind::Frame { clip: true },
-                    Tool::Rect => NodeKind::Rect,
+                    Tool::Rect | Tool::Generate => NodeKind::Rect,
                     Tool::Ellipse => NodeKind::Ellipse,
                     Tool::Polygon => NodeKind::Polygon { sides: 3 },
                     Tool::Diamond => NodeKind::Polygon { sides: 4 },
@@ -841,6 +924,7 @@ impl Editor {
                 };
                 let frame_count = self.doc.nodes.values().filter(|n| n.is_frame()).count();
                 let sketch = self.sketch;
+                let generate = self.tool == Tool::Generate;
                 let id = {
                     let mut tx = self.tx();
                     let id = tx.alloc_id();
@@ -859,6 +943,11 @@ impl Editor {
                     }
                     if matches!(n.kind, NodeKind::Polygon { sides: 4 }) {
                         n.name = "Diamond".into();
+                    }
+                    if generate {
+                        n.name = "Generated image".into();
+                        n.style.fills = vec![Paint::solid(Color::rgb(0xe4, 0xe4, 0xe7))];
+                        n.style.rough = None;
                     }
                     tx.insert(n, parent, None)
                 };
@@ -1191,11 +1280,14 @@ impl Editor {
                 if self.snapping_active() {
                     let ids: Vec<NodeId> = origins.iter().map(|(id, _)| *id).collect();
                     let cands = self.snap_candidates(&ids);
-                    let (sx, sy, guides) = snap::snap_rect(
+                    let (lx, ly) = self.guide_lines(&ids);
+                    let (sx, sy, guides) = snap::snap_rect_lines(
                         &moved,
                         [true; 3],
                         [true; 3],
                         &cands,
+                        &lx,
+                        &ly,
                         self.snap_threshold(),
                     );
                     moved = moved.translate(v2(sx, sy));
@@ -1476,7 +1568,9 @@ impl Editor {
             let cands = self.snap_candidates(&ids);
             let ux = [hx == 0.0, false, hx == 1.0];
             let uy = [hy == 0.0, false, hy == 1.0];
-            let (sx, sy, _) = snap::snap_rect(&r, ux, uy, &cands, self.snap_threshold());
+            let (lx, ly) = self.guide_lines(&ids);
+            let (sx, sy, _) =
+                snap::snap_rect_lines(&r, ux, uy, &cands, &lx, &ly, self.snap_threshold());
             if hx == 0.0 {
                 r.x += sx;
                 r.w -= sx
@@ -1537,7 +1631,14 @@ impl Editor {
                 self.guides.clear();
                 self.commit();
             }
-            Gesture::Marquee { .. } => {
+            Gesture::Marquee { scope, .. } => {
+                let zoom = self.camera.zoom;
+                let click = self
+                    .marquee
+                    .is_none_or(|r| r.w * zoom < DRAG_THRESHOLD && r.h * zoom < DRAG_THRESHOLD);
+                if click && scope.is_none() && self.selection.is_empty() {
+                    self.page_clicked = true;
+                }
                 self.marquee = None;
             }
             Gesture::Create { tool, start, id } => {
@@ -1547,6 +1648,7 @@ impl Editor {
                     let (w, h) = match tool {
                         Tool::Frame => (400.0, 300.0),
                         Tool::Line => (100.0, 0.0),
+                        Tool::Generate => (256.0, 256.0),
                         _ => (100.0, 100.0),
                     };
                     let parent = self.doc.get(id).and_then(|n| n.parent);
@@ -1564,6 +1666,9 @@ impl Editor {
                 }
                 self.commit();
                 self.tool = Tool::Select;
+                if tool == Tool::Generate {
+                    self.ui_events.push(commands::UiEvent::GeneratePrompt(id));
+                }
             }
             Gesture::Draw { builder, id } => {
                 let zoom = self.camera.zoom;
@@ -2016,6 +2121,13 @@ impl Editor {
                 .push(AppRequest::ExportFormat(crate::io::export::Format::Pdf)),
             A::CopyAsPng => self.requests.push(AppRequest::CopyAsPng),
             A::CopyAsSvg => self.copy_as_svg(),
+            A::ToggleGuides => {
+                self.show_guides = !self.show_guides;
+                self.status = format!(
+                    "Guides {}",
+                    if self.show_guides { "shown" } else { "hidden" }
+                );
+            }
             A::ToggleSnapping => {
                 self.snapping = !self.snapping;
                 self.status = format!("Snapping {}", if self.snapping { "on" } else { "off" });

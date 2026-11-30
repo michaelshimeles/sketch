@@ -109,6 +109,25 @@ sketch-rs --export out_dir PROJECT_DIR --format png --scope frames  # a folder o
 sketch-rs --import board.excalidraw                                 # new project, prints its folder
 ```
 
+### Video export
+
+With one layer selected (usually a frame), the Style panel's Video section has a Record button.
+Pick 1x or 2x, a frame rate (24, 30 or 60 fps) and a length cap (15 s, 60 s or 5 min). Sketch
+captures the layer while you or an agent keep editing, and the capture rate drops (to 30, 20, 15,
+10, 5 fps, whichever are below your choice) rather than stalling the UI when the encoder falls
+behind. Recording ends at the cap, or when you press Stop.
+
+Stop returns at once. The button reads "Saving…" while the file is finished in the background,
+then a save dialog asks for an H.264 `.mp4`. If you cancel the dialog the recording is kept, and
+the section offers "Save last recording…" until you start a new one.
+
+The video has one fixed size: the union of the layer's drawn bounds (shadows and outlines
+included) over the whole recording, padded to an even number of pixels. If the layer grows
+mid-recording, earlier frames sit on white at their own size and position rather than being
+scaled. Frames are spooled to temporary PNGs while recording and encoded at Stop. Encoding uses
+the system encoder (AVFoundation), so no encoder is bundled and no ffmpeg is needed. This needs
+macOS; elsewhere the section shows but is disabled.
+
 ## AI agents (MCP)
 
 ![A sign-in screen written by an agent through write_html](docs/screenshots/milestone7_mcp.png)
@@ -204,9 +223,10 @@ their layer when it moves. Hover a pin to preview the thread; click it to read i
 react, attach files (copied into the project's `attachments/` folder), resolve or reopen it,
 or delete it. A reply you leave unsent is still there when you reopen the thread. Type `@` to
 mention someone who has commented in the project, or `@agent` for any agent; arrow keys and
-Return pick a name. Shift+C hides or shows the pins. The Comments tab in the left sidebar
-lists open, resolved or all threads; clicking one jumps to its pin. Your name comes from your
-macOS account the first time you comment; Rename at the bottom of the Comments tab changes it.
+Return pick a name. Shift+C hides or shows the pins. The Comments view (Agent tab in the
+inspector, then Comments) lists open, resolved or all threads; clicking one jumps to its pin.
+Your name comes from your macOS account the first time you comment; Rename at the bottom of
+the Comments view changes it.
 
 Agents work through the same threads. `list_comment_threads` finds open feedback
 (`mentionedUserId: "agent"` narrows it to threads that say @agent), `get_comment_thread`
@@ -217,10 +237,10 @@ comment under their own name.
 
 ### Deliver mentions to a running agent
 
-The Comments tab decides when comments for agents go out. **When I send** (the default) keeps
+The Comments view decides when comments for agents go out. **When I send** (the default) keeps
 them: leave comments on as many frames as you like, then press Send on the bar at the top of
 the canvas, and the agent gets them all in one message. Held comments show "Not sent" in the
-Comments tab, and nothing is lost if you quit first. If you tell the agent in chat to look
+Comments view, and nothing is lost if you quit first. If you tell the agent in chat to look
 instead, a thread stops waiting as soon as the agent reads, answers, reacts to or resolves
 it. **Right away** sends each comment as you post it. In either mode, a reply in a thread that
 already has an agent in it goes to that agent without a new @, so you can go back and forth
@@ -258,7 +278,7 @@ claude --dangerously-load-development-channels server:sketch-mentions
 
 Claude Code asks you to confirm the custom development channel. If Sketch uses a custom port, set `SKETCH_RS_MCP_PORT` to the same value when starting Sketch and Claude Code.
 
-Post a new comment or reply containing `@Claude Code` or `@agent` (and press Send, unless the Comments tab is set to Right away). Each addressed session receives the project, thread and message IDs and can read the feedback and reply in Sketch. Comments sent together arrive as one message that lists every thread. You can mention Claude Code before its first reply. Opening a saved project or posting a reply through MCP sends no event. Comments posted while the channel is offline are still available through `list_comment_threads`.
+Post a new comment or reply containing `@Claude Code` or `@agent` (and press Send, unless the Comments view is set to Right away). Each addressed session receives the project, thread and message IDs and can read the feedback and reply in Sketch. Comments sent together arrive as one message that lists every thread. You can mention Claude Code before its first reply. Opening a saved project or posting a reply through MCP sends no event. Comments posted while the channel is offline are still available through `list_comment_threads`.
 
 Claude documents the startup flag and organization settings in its [channels reference](https://code.claude.com/docs/en/channels-reference).
 
@@ -320,7 +340,7 @@ select, Shift-click to add, double-click to rename, and use 👁 / 🔒 to hide 
 
 | Keys | Action | Keys | Action |
 |---|---|---|---|
-| V / 1 | Select | ⌘K | Command palette |
+| V / 1 | Move | ⌘K | Command palette |
 | H, or hold Space | Hand (pan) | ⌘Z / ⌘⇧Z | Undo / redo |
 | F or A | Frame | ⌘G / ⌘⇧G | Group / ungroup |
 | R / 2, O / 4, D / 3 | Rectangle, ellipse, diamond | ⌘⌥G | Frame selection |
@@ -331,13 +351,14 @@ select, Shift-click to add, double-click to rename, and use 👁 / 🔒 to hide 
 | K | Laser pointer | ⌥⇧U S I E | Union, subtract, intersect, exclude |
 | C | Comment | ⇧C | Show / hide comments |
 | E / 0 | Eraser | ⌘E | Flatten |
+| G | Generate image (box and prompt only; no image model yet) | | |
 | 9, ⌘⇧K | Place image | ⌘B / ⌘I / ⌘U / ⌘⇧X | Bold, italic, underline, strikethrough |
 | Enter / ⇧Enter | Edit (text, path) / select parent | ⌘⌥H | Hand-drawn style |
 | Tab / ⇧Tab | Next / previous sibling | ⇧H / ⇧V | Flip |
 | ⌥-drag | Duplicate while dragging | ⌘⌥C / ⌘⌥V | Copy / paste properties |
 | ⌥ hover | Measure distances | ⌘R | Rename |
 | ⌘= / ⌘- / ⇧0 | Zoom in / out / 100% | ⇧1 / ⇧2 | Zoom to fit / selection |
-| PageUp / PageDown | Previous / next page | ⌘\\ | Show / hide UI |
+| PageUp / PageDown | Previous / next page | ⌘\\ | Show / hide sidebars |
 
 ## Feature parity: Paper / Figma / Excalidraw vs Sketch
 

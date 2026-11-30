@@ -463,7 +463,7 @@ fn comments_ui_states() {
     st.comments.new.as_mut().unwrap().composer.text = "Tighten this up @".into();
     shot("5-new", &mut e, &mut st, None);
     st.comments.close(&e);
-    st.show_comments = true;
+    st.workspace.show_comments();
     shot("6-panel", &mut e, &mut st, None);
     // Held back for the agent: the Send bar and the "Not sent" card.
     let m = e.comments.thread(&t1).unwrap().messages[0].id.clone();
