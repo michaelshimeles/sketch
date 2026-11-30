@@ -429,7 +429,7 @@ owner.
 | WP7 Ship | `agent/inspector-layout` | all six merged and checked; push and PR wait for approval |
 | FX1 Panel | `agent/fix-panel` | in progress |
 | FX2 Shadows | `agent/fix-shadows` | in progress |
-| FX3 Filters | `agent/fix-filters` | done (0592b6a) |
+| FX3 Filters | `agent/fix-filters` | done (264d763) |
 | FX4 Guides | `agent/fix-guides` | in progress |
 | FX5 Video | `agent/fix-video` | in progress |
 | FX6 Integrate | `agent/inspector-layout` | waiting |
