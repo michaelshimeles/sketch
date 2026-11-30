@@ -30,6 +30,13 @@ pub struct Change {
 }
 
 impl Change {
+    /// Applying it changes nothing.
+    fn is_noop(&self) -> bool {
+        self.entries.is_empty()
+            && self.root.as_ref().is_none_or(|(b, a)| b == a)
+            && self.name.is_none()
+    }
+
     fn apply(&self, doc: &mut Document, forward: bool) {
         for e in &self.entries {
             let state = if forward { &e.after } else { &e.before };
@@ -255,6 +262,10 @@ impl History {
             && top.coalesce_key.as_ref() == Some(key)
         {
             merge(top, change);
+            // Edits that cancel out (a name typed back to what it was) leave no step.
+            if top.is_noop() {
+                self.undo.pop();
+            }
             return true;
         }
         self.redo.clear();
@@ -484,13 +495,15 @@ mod tests {
         h.redo(&mut doc);
         assert_eq!(doc.name, "Cover");
 
-        // Typing the old name back cancels the rename out.
+        // Typing the old name back cancels the rename out, leaving no empty step behind.
         edit(&mut doc, &mut h, Some("again"), |tx| {
             tx.doc.name = "X".into()
         });
         edit(&mut doc, &mut h, Some("again"), |tx| {
             tx.doc.name = "Cover".into()
         });
-        assert_eq!(h.undo.last().unwrap().name, None);
+        assert_eq!(h.undo_len(), 1);
+        h.undo(&mut doc);
+        assert_eq!(doc.name, "Page 1", "undo reaches the earlier rename");
     }
 }

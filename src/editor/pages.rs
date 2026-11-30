@@ -293,6 +293,9 @@ impl Editor {
         self.pages[i].saved_gen = self.page_gen(i);
         if i == self.active_page {
             self.mark_saved();
+        } else if let Some(s) = &mut self.pages[i].stash {
+            // Later edits start a new undo step, as on the active page.
+            s.history.seal();
         }
     }
 
@@ -335,8 +338,10 @@ impl Editor {
         };
         let saved_marker = self.saved_marker;
         swap(self, &mut s);
+        let outer = self.slot_page.replace(i);
         let r = f(self);
         self.commit();
+        self.slot_page = outer;
         swap(self, &mut s);
         self.saved_marker = saved_marker;
         self.pages[i].stash = Some(s);

@@ -351,3 +351,25 @@ fn renaming_a_page_can_be_undone() {
     ed.switch_page(p2);
     assert_eq!(ed.pages[p2].name, "Design");
 }
+
+#[test]
+fn background_rename_undo_and_saves_stay_on_their_page() {
+    let mut ed = editor(1000.0, 700.0);
+    let p2 = ed.add_page();
+    let open = ed.pages[p2].name.clone();
+
+    // An agent undoes a rename on a page that isn't open (MCP `undo` with a pageId).
+    ed.rename_page(0, "Cover");
+    ed.with_page(0, |ed| ed.undo());
+    assert_eq!(ed.pages[0].name, "Page 1");
+    assert_eq!(ed.pages[p2].name, open, "the open page keeps its name");
+    ed.with_page(0, |ed| ed.redo());
+    assert_eq!(ed.pages[0].name, "Cover");
+    assert_eq!(ed.pages[p2].name, open);
+
+    // A save between two renames of a background page keeps them separate steps.
+    ed.mark_page_saved(0);
+    ed.rename_page(0, "Cover v2");
+    ed.with_page(0, |ed| ed.undo());
+    assert_eq!(ed.pages[0].name, "Cover");
+}
