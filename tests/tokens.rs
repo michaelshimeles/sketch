@@ -760,3 +760,70 @@ fn layers_from_another_project_or_the_library_drop_their_links() {
         h.ed.insert_library_item(&item, sketch_rs::geom::v2(500.0, 500.0));
     assert!(h.ed.doc.get(ids[0]).unwrap().tokens.is_empty());
 }
+
+#[test]
+fn anchored_layers_follow_size_tokens() {
+    let mut h = host();
+    palette(&mut h);
+    call(
+        &mut h,
+        "create_tokens",
+        json!({"tokens": [{"type": "spacing", "name": "--w", "value": "40px"}]}),
+    );
+    let (_, dot) = child(
+        &mut h,
+        r#"<div style="position:absolute; width: var(--w); height:40px; right: var(--space-2); top:0"></div>"#,
+    );
+    assert_eq!(h.ed.doc.get(dot).unwrap().rect.x, 272.0);
+    // Only the size changes: the layer stays 8 px from the right edge.
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--w", "value": "60px"}]}),
+    );
+    assert_eq!(h.ed.doc.get(dot).unwrap().rect.x, 252.0);
+    // Both change at once: the offset uses the new width.
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--w", "value": "80px"}, {"name": "--space-2", "value": "16px"}]}),
+    );
+    let n = h.ed.doc.get(dot).unwrap();
+    assert_eq!((n.rect.x, n.rect.w), (224.0, 80.0));
+    assert!(n.tokens.contains_key("right"));
+}
+
+#[test]
+fn pasting_into_a_duplicated_project_drops_the_links() {
+    let mut h = host();
+    palette(&mut h);
+    let ab = call(
+        &mut h,
+        "create_artboard",
+        json!({"name": "A", "styles": {"width": "100px", "height": "100px", "backgroundColor": "var(--primary)"}}),
+    );
+    let id = num(&ab["id"]);
+    call(&mut h, "finish_working_on_nodes", json!({}));
+    h.session.save(&mut h.ed).unwrap();
+    let dir = h.session.project.as_ref().unwrap().dir.clone();
+
+    // Within the project, a copy keeps its link.
+    h.ed.selection = vec![id];
+    h.ed.run(Action::Copy);
+    h.ed.run(Action::Paste);
+    let same = h.ed.selection[0];
+    assert!(
+        h.ed.doc
+            .get(same)
+            .unwrap()
+            .tokens
+            .contains_key("backgroundColor")
+    );
+
+    // The duplicate shares page ids but its tokens can drift apart.
+    let copy = h.session.store.duplicate(&dir).unwrap();
+    h.session.open(&mut h.ed, &copy).unwrap();
+    h.ed.run(Action::Paste);
+    let pasted = h.ed.selection[0];
+    assert!(h.ed.doc.get(pasted).unwrap().tokens.is_empty());
+}

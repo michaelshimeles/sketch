@@ -47,6 +47,7 @@ impl Session {
         let pages = p.load_pages()?;
         ed.open_pages(pages, p.manifest.active_page.as_deref());
         ed.tokens = p.manifest.tokens.clone();
+        ed.project_id = Some(p.manifest.id.clone());
         // Freshly loaded pages are saved by definition.
         for i in 0..ed.pages.len() {
             ed.mark_page_saved(i);

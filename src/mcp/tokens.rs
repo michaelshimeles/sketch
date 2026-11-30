@@ -226,7 +226,15 @@ fn refresh_node(
     let ctx = Parent::of(tx.doc(), page_id, orig.parent).ctx();
     let mut n = orig.clone();
     let mut text_metrics = false;
-    for (k, r) in orig.tokens.iter() {
+    // `right` / `bottom` place the layer from its size, so they go after the properties that
+    // can change the size, and re-place it whenever the size changed.
+    let anchor = |k: &str| matches!(k, "right" | "bottom" | "inset");
+    let order = orig
+        .tokens
+        .iter()
+        .filter(|(k, _)| !anchor(k))
+        .chain(orig.tokens.iter().filter(|(k, _)| anchor(k)));
+    for (k, r) in order {
         let raw = renames.iter().fold(r.raw.clone(), |s, (old, new)| {
             tokens::rename_refs(&s, old, new)
         });
@@ -234,18 +242,22 @@ fn refresh_node(
             n.tokens.remove(k);
             continue;
         };
-        if new == r.applied {
+        let resized =
+            (n.rect.w - orig.rect.w).abs() > 1e-9 || (n.rect.h - orig.rect.h).abs() > 1e-9;
+        if new == r.applied && !(anchor(k) && resized) {
             if raw != r.raw {
                 n.tokens.get_mut(k).unwrap().raw = raw;
             }
             continue;
         }
         // Re-applying the value the token last gave must leave the layer as it is; if not, the
-        // property was changed by hand since.
-        let mut probe = n.clone();
+        // property was changed by hand since. An anchor is checked against the layer as it was
+        // before this refresh, since a new size moves it.
+        let before = if anchor(k) { &orig } else { &n };
+        let mut probe = before.clone();
         apply_one(&mut probe, k, &r.applied, r.base, &ctx);
-        probe.tokens = n.tokens.clone();
-        if probe != n {
+        probe.tokens = before.tokens.clone();
+        if probe != *before {
             n.tokens.remove(k);
             continue;
         }
