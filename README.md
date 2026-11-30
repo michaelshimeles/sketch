@@ -109,6 +109,15 @@ sketch-rs --export out_dir PROJECT_DIR --format png --scope frames  # a folder o
 sketch-rs --import board.excalidraw                                 # new project, prints its folder
 ```
 
+### Video export
+
+With one layer selected (usually a frame), the Style panel's Video section has a Record button.
+It captures that layer at 30 fps, at 1x or 2x, while you or an agent keep editing, then Stop asks
+where to save an H.264 `.mp4`. Recordings stop at 60 seconds, and the capture rate drops (30, 20,
+15, 10, 5 fps) rather than stalling the UI when the encoder falls behind. Encoding runs on its own
+thread through the system encoder (AVFoundation), so no encoder is bundled and no ffmpeg is
+needed. This needs macOS; elsewhere the section shows but is disabled.
+
 ## AI agents (MCP)
 
 ![A sign-in screen written by an agent through write_html](docs/screenshots/milestone7_mcp.png)
