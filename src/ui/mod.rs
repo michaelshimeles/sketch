@@ -834,7 +834,9 @@ fn status(ctx: &egui::Context, ed: &Editor, canvas: egui::Rect) {
         .fixed_pos(egui::pos2(canvas.left() + 12.0, canvas.bottom() - 12.0))
         .interactable(false)
         .show(ctx, |ui| {
-            ui.label(RichText::new(&ed.status).weak().small());
+            // One line: an Area sizes to its last width, so a long path would otherwise
+            // wrap a word per line.
+            ui.add(egui::Label::new(RichText::new(&ed.status).weak().small()).extend());
         });
 }
 

@@ -294,7 +294,8 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
         });
     // The hex text keeps what is typed while focused and applies it on Enter or blur.
     let id = child.auto_id_with("hex");
-    let hex = c.to_hex().trim_start_matches('#').to_uppercase();
+    // RGB only: the opacity field beside it shows the alpha.
+    let hex = format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b);
     let mut buf = if child.memory(|m| m.has_focus(id)) {
         child
             .data_mut(|d| d.get_temp::<String>(id))
