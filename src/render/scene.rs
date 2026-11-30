@@ -19,6 +19,18 @@ pub const WORKSPACE_GRID: Color = Color::rgb(0x33, 0x33, 0x33);
 pub const ACCENT: Color = Color::rgb(0x2b, 0x7f, 0xff);
 pub const GUIDE: Color = Color::rgb(0xf2, 0x2f, 0x7a);
 
+pub fn canvas_bg(dark: bool) -> Color {
+    if dark {
+        CANVAS_BG_DARK
+    } else {
+        CANVAS_BG_LIGHT
+    }
+}
+
+pub fn grid_dot(dark: bool) -> Color {
+    if dark { GRID_DOT_DARK } else { GRID_DOT_LIGHT }
+}
+
 pub fn rgba(c: Color) -> [f32; 4] {
     c.to_f32(1.0)
 }

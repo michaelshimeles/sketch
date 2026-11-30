@@ -55,6 +55,8 @@ pub struct UiState {
     pub layer_drag: Option<(NodeId, Option<LayerDrop>)>,
     /// Row rects of the last layers-panel frame (for drop targeting).
     pub layer_rows: Vec<(NodeId, egui::Rect, usize)>,
+    pub options: crate::options::Options,
+    pub options_dirty: bool,
 }
 
 /// Where a dragged layer lands relative to a row.
@@ -122,7 +124,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
         workspace::window_bar(ui, ed, st);
     }
     if let Some(hv) = &mut st.home {
-        home::draw(ui, hv, st.translucent_sidebar);
+        home::draw(ui, hv, st.translucent_sidebar, &mut st.options, &mut st.options_dirty);
         return egui::Rect::NOTHING;
     }
     sync_layer_page(ed, st);
@@ -981,5 +983,17 @@ mod layer_icon_tests {
         assert_eq!(shapes(section), None);
         assert_eq!(shapes(auto), None);
         assert_eq!(node_icon(&ed, ed.doc.get(section).unwrap()), Icon::Section);
+    }
+}
+
+fn theme_button(ui: &mut Ui, options: &mut crate::options::Options, dirty: &mut bool) {
+    use crate::options::ThemeChoice;
+    let dark = ui.visuals().dark_mode;
+    let icon = if dark { Icon::Sun } else { Icon::Moon };
+    let label = if dark { "Use light theme" } else { "Use dark theme" };
+    if theme::icon_button(ui, icon, 24.0, false).on_hover_text(label).clicked() {
+        options.theme = if dark { ThemeChoice::Light } else { ThemeChoice::Dark };
+        theme::set_preference(ui.ctx(), options.theme);
+        *dirty = true;
     }
 }

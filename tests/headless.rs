@@ -580,6 +580,43 @@ fn app_full_ui_screenshot() {
 }
 
 #[test]
+fn ui_theme_choice_switches_chrome_and_canvas() {
+    let Some(g) = gpu() else { return };
+    use sketch_rs::options::ThemeChoice;
+    let mut e = demo::showcase();
+    let mut st = UiState::default();
+    let sidebar = |dark: bool| {
+        let c = sketch_rs::theme::palette(dark).sidebar;
+        Color::rgb(c.r(), c.g(), c.b())
+    };
+
+    st.options.theme = ThemeChoice::Light;
+    let light = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, |_| {});
+    st.options.theme = ThemeChoice::Dark;
+    let dark = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, |_| {});
+
+    assert!(
+        close(light.get_pixel(20, 600).0, sidebar(false), 3),
+        "light sidebar"
+    );
+    assert!(
+        close(dark.get_pixel(20, 600).0, sidebar(true), 3),
+        "dark sidebar"
+    );
+    let canvas = |img: &image::RgbaImage, dark: bool| {
+        let (bg, dot) = if dark {
+            (scene::WORKSPACE_BG, scene::WORKSPACE_GRID)
+        } else {
+            (scene::CANVAS_BG, scene::GRID_DOT)
+        };
+        let p = img.get_pixel(1000, 600).0;
+        close(p, bg, 3) || close(p, dot, 4)
+    };
+    assert!(canvas(&light, false), "light canvas");
+    assert!(canvas(&dark, true), "dark canvas");
+}
+
+#[test]
 fn m6_svg_export_matches_gpu_render() {
     let Some(g) = gpu() else { return };
     let e = demo::showcase();

@@ -34,14 +34,7 @@ pub fn layout(
     ed: &mut Editor,
     st: &mut UiState,
 ) -> Layout {
-    let mode = if st.home.is_some() {
-        egui::ThemePreference::System
-    } else {
-        egui::ThemePreference::Dark
-    };
-    if ctx.options(|o| o.theme_preference) != mode {
-        ctx.set_theme(mode);
-    }
+    crate::theme::set_preference(ctx, st.options.theme);
     let mut canvas = egui::Rect::NOTHING;
     let output = ctx.run_ui(input, |ui| {
         canvas = ui::draw(ui, ed, st);
@@ -58,7 +51,7 @@ pub fn layout(
         output,
         canvas,
         preview: st.preview,
-        light_canvas: st.light_canvas,
+        light_canvas: st.light_canvas || ctx.theme() == egui::Theme::Light,
         prototype_view: st.player.as_ref().map(|player| {
             let (camera, viewport) = player.viewport(canvas);
             (player.doc.clone(), camera, viewport)

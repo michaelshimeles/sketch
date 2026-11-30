@@ -121,7 +121,7 @@ fn plural(n: u64, unit: &str) -> String {
     }
 }
 
-pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
+pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool, options: &mut crate::options::Options, options_dirty: &mut bool) {
     let p = theme::pal(ui);
     egui::Panel::left("home-sidebar")
         .resizable(false)
@@ -197,6 +197,7 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
                         .font(theme::semibold(theme::DOCUMENT_TITLE)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    super::theme_button(ui, options, options_dirty);
                     if hv.section == HomeSection::Trash {
                         if ui
                             .add_enabled(!hv.trash.is_empty(), egui::Button::new("Empty Trash"))
