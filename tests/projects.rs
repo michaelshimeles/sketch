@@ -97,7 +97,7 @@ fn m1_home_screen_lists_projects_with_thumbnails() {
     let card = Rect::new(220.0, 70.0, 232.0, 148.0);
     assert!(count(&img, card, |p| p[0] < 200 || p[2] < 200) > 200);
 
-    st.home.as_mut().unwrap().show_trash = true;
+    st.home.as_mut().unwrap().section = sketch_rs::ui::home::HomeSection::Trash;
     let img = frame::capture(g, &mut ed, &mut st, [1280.0, 800.0], 2.0, |_| {});
     img.save(shot("milestone1_trash.png")).unwrap();
     std::fs::remove_dir_all(&store.root).ok();

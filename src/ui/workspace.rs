@@ -541,7 +541,13 @@ fn left_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     body.set_clip_rect(body.max_rect().intersect(ui.clip_rect()));
     match st.workspace.left_tab {
         LeftTab::Design => {
-            search_field(&mut body, &mut st.workspace.search, compact);
+            let hint = if compact {
+                "Search"
+            } else {
+                "Search pages and layers"
+            };
+            search_field(&mut body, &mut st.workspace.search, hint);
+            body.add_space(theme::SECTION_GAP);
             layers(&mut body, ed, st, compact);
         }
         LeftTab::Theme => inspector::tokens_panel(&mut body, ed),
@@ -576,7 +582,7 @@ fn left_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     });
 }
 
-fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
+pub(super) fn search_field(ui: &mut Ui, query: &mut String, hint: &str) {
     let p = theme::pal(ui);
     Frame::NONE
         .fill(p.field)
@@ -590,11 +596,6 @@ fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
                     .allocate_exact_size(vec2(theme::TOOL_GLYPH, CONTROL_H - 8.0), Sense::hover())
                     .0;
                 theme::paint_icon(ui.painter(), r, Icon::Search, p.icon_muted);
-                let hint = if compact {
-                    "Search"
-                } else {
-                    "Search pages and layers"
-                };
                 let edit = ui.add(
                     egui::TextEdit::singleline(query)
                         .hint_text(hint)
@@ -607,7 +608,6 @@ fn search_field(ui: &mut Ui, query: &mut String, compact: bool) {
                 }
             });
         });
-    ui.add_space(theme::SECTION_GAP);
 }
 
 fn right_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
