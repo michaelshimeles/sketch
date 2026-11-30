@@ -9,8 +9,8 @@
 use crate::geom::v2;
 use crate::model::rough::{FillStyle, Rough};
 use crate::model::{
-    Align, AutoLayout, BlendMode, Color, Direction, ImageMode, Node, NodeKind, Paint, Sizing, Stop,
-    TextAlign,
+    Align, AutoLayout, BlendMode, Color, Direction, ImageMode, LineStyle, Node, NodeKind, Outline,
+    Paint, Shadow, Sizing, Stop, TextAlign,
 };
 use serde_json::{Map, Value};
 
@@ -953,9 +953,70 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
             }
             "fontWeight" | "fontStyle" | "lineHeight" | "letterSpacing" | "textAlign"
             | "textDecoration" => true, // inherited by text children
-            "border" | "outline" | "borderTop" | "borderRight" | "borderBottom" | "borderLeft" => {
-                apply_border(n, v, fs)
+            "border" => apply_border(n, v, fs),
+            "borderTop" | "borderRight" | "borderBottom" | "borderLeft" => {
+                let side = ["borderTop", "borderRight", "borderBottom", "borderLeft"]
+                    .iter()
+                    .position(|s| s == k)
+                    .unwrap_or(0);
+                apply_border_side(n, side, v, fs)
             }
+            "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth" => {
+                let side = [
+                    "borderTopWidth",
+                    "borderRightWidth",
+                    "borderBottomWidth",
+                    "borderLeftWidth",
+                ]
+                .iter()
+                .position(|s| s == k)
+                .unwrap_or(0);
+                match length(v, fs) {
+                    Some(w) if w >= 0.0 => {
+                        let mut sides = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
+                        sides[side] = w;
+                        set_sides(n, sides);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "outline" => apply_outline(n, v, fs),
+            "outlineWidth" => match length(v, fs) {
+                Some(w) if w >= 0.0 => {
+                    n.style.outline.get_or_insert_with(Default::default).width = w;
+                    true
+                }
+                _ => false,
+            },
+            "outlineOffset" => match length(v, fs) {
+                Some(o) => {
+                    n.style.outline.get_or_insert_with(Default::default).offset = o;
+                    true
+                }
+                None => false,
+            },
+            "outlineColor" => match color(v) {
+                Some(c) => {
+                    n.style.outline.get_or_insert_with(Default::default).color = c;
+                    true
+                }
+                None => false,
+            },
+            "outlineStyle" => {
+                match outline_style(&lower) {
+                    Some(st) => n.style.outline.get_or_insert_with(Default::default).style = st,
+                    None => n.style.outline = None,
+                }
+                true
+            }
+            "boxShadow" => match shadows(v, fs) {
+                Some(list) => {
+                    n.style.shadows = list;
+                    true
+                }
+                None => false,
+            },
             "borderColor" | "stroke" => match color(v) {
                 Some(c) => {
                     n.style.stroke = (c.a > 0).then_some(c);
@@ -966,12 +1027,21 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 None => false,
             },
-            "borderWidth" | "strokeWidth" => match length(v, fs) {
+            "borderWidth" => match four(v, fs) {
+                Some(w) if w.iter().all(|x| *x >= 0.0) => {
+                    n.style.stroke_align = crate::model::StrokeAlign::Inside;
+                    set_sides(n, w);
+                    if w.iter().any(|x| *x > 0.0) && n.style.stroke.is_none() {
+                        n.style.stroke = Some(Color::INK);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            "strokeWidth" => match length(v, fs) {
                 Some(w) => {
                     n.style.stroke_width = w;
-                    if k == "borderWidth" {
-                        n.style.stroke_align = crate::model::StrokeAlign::Inside;
-                    }
+                    n.style.stroke_sides = None;
                     if w > 0.0 && n.style.stroke.is_none() {
                         n.style.stroke = Some(Color::INK);
                     }
@@ -1118,10 +1188,152 @@ fn set_dash(n: &mut Node, style: &str) {
     };
 }
 
+/// Set the four border widths: equal sides become the plain stroke width, unequal sides
+/// become `stroke_sides` (the stroke width then holds the largest, for plain renderers).
+fn set_sides(n: &mut Node, w: [f64; 4]) {
+    if w.iter().all(|x| *x == w[0]) {
+        n.style.stroke_width = w[0];
+        n.style.stroke_sides = None;
+    } else {
+        n.style.stroke_width = w.iter().cloned().fold(0.0, f64::max);
+        n.style.stroke_sides = Some(w);
+    }
+}
+
+/// `border-top` (and friends): width for one side, color and style for the whole border.
+fn apply_border_side(n: &mut Node, side: usize, v: &str, fs: f64) -> bool {
+    let lower = v.to_ascii_lowercase();
+    let mut sides = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
+    if lower == "none" || lower == "0" {
+        sides[side] = 0.0;
+        set_sides(n, sides);
+        return true;
+    }
+    let mut any = false;
+    let mut style = None;
+    for p in split_ws(v) {
+        if let Some(w) = length(&p, fs) {
+            sides[side] = w;
+            any = true;
+        } else if let Some(c) = color(&p) {
+            n.style.stroke = (c.a > 0).then_some(c);
+            any = true;
+        } else if matches!(p.as_str(), "solid" | "dashed" | "dotted" | "double") {
+            style = Some(p);
+            any = true;
+        }
+    }
+    if any {
+        set_sides(n, sides);
+        if n.style.stroke.is_none() && !lower.contains("transparent") {
+            n.style.stroke = Some(Color::INK);
+        }
+        n.style.stroke_align = crate::model::StrokeAlign::Inside;
+        if let Some(st) = style {
+            set_dash(n, &st);
+        }
+    }
+    any
+}
+
+fn outline_style(s: &str) -> Option<LineStyle> {
+    match s {
+        "none" | "hidden" => None,
+        "dashed" => Some(LineStyle::Dashed),
+        "dotted" => Some(LineStyle::Dotted),
+        _ => Some(LineStyle::Solid),
+    }
+}
+
+/// `outline: <width> <style> <color>` or `none`. The offset is a separate property and is kept.
+fn apply_outline(n: &mut Node, v: &str, fs: f64) -> bool {
+    let lower = v.to_ascii_lowercase();
+    if lower == "none" || lower == "0" || lower == "hidden" {
+        n.style.outline = None;
+        return true;
+    }
+    let mut o = Outline {
+        offset: n.style.outline.map_or(0.0, |o| o.offset),
+        ..Outline::default()
+    };
+    let mut any = false;
+    for p in split_ws(v) {
+        let word = p.to_ascii_lowercase();
+        if let Some(w) = length(&p, fs) {
+            o.width = w.max(0.0);
+        } else if let Some(w) = match word.as_str() {
+            "thin" => Some(1.0),
+            "medium" => Some(3.0),
+            "thick" => Some(5.0),
+            _ => None,
+        } {
+            o.width = w;
+        } else if let Some(c) = color(&p) {
+            o.color = c;
+        } else if matches!(
+            word.as_str(),
+            "solid"
+                | "dashed"
+                | "dotted"
+                | "double"
+                | "groove"
+                | "ridge"
+                | "inset"
+                | "outset"
+                | "auto"
+        ) {
+            o.style = outline_style(&word).unwrap_or(LineStyle::Solid);
+        } else {
+            return false;
+        }
+        any = true;
+    }
+    if any {
+        n.style.outline = Some(o);
+    }
+    any
+}
+
+/// `box-shadow`: a comma-separated list of `[inset] x y [blur [spread]] [color]`, or `none`.
+pub fn shadows(v: &str, fs: f64) -> Option<Vec<Shadow>> {
+    if v.trim().eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for item in split_top(v, ',') {
+        let mut sh = Shadow {
+            color: Color::BLACK,
+            ..Shadow::default()
+        };
+        let mut nums = Vec::new();
+        for p in split_ws(&item) {
+            if p.eq_ignore_ascii_case("inset") {
+                sh.inset = true;
+            } else if let Some(l) = length(&p, fs) {
+                nums.push(l);
+            } else {
+                sh.color = color(&p)?;
+            }
+        }
+        match nums.as_slice() {
+            [x, y] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, 0.0, 0.0),
+            [x, y, b] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, *b, 0.0),
+            [x, y, b, s] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, *b, *s),
+            _ => return None,
+        }
+        if sh.blur < 0.0 {
+            return None;
+        }
+        out.push(sh);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn apply_border(n: &mut Node, v: &str, fs: f64) -> bool {
     let lower = v.to_ascii_lowercase();
     if lower == "none" || lower == "0" {
         n.style.stroke = None;
+        n.style.stroke_sides = None;
         return true;
     }
     let mut any = false;
@@ -1129,6 +1341,7 @@ fn apply_border(n: &mut Node, v: &str, fs: f64) -> bool {
     for p in split_ws(v) {
         if let Some(w) = length(&p, fs) {
             n.style.stroke_width = w;
+            n.style.stroke_sides = None;
             any = true;
         } else if let Some(c) = color(&p) {
             n.style.stroke = (c.a > 0).then_some(c);
@@ -1355,10 +1568,63 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         } else {
             "dashed"
         };
+        if let Some(w) = n.style.stroke_sides {
+            put("borderStyle", kind.into());
+            put("borderColor", color_css(s));
+            for (key, v) in [
+                "borderTopWidth",
+                "borderRightWidth",
+                "borderBottomWidth",
+                "borderLeftWidth",
+            ]
+            .iter()
+            .zip(w)
+            {
+                put(key, px(v));
+            }
+        } else {
+            put(
+                "border",
+                format!("{} {kind} {}", px(n.style.stroke_width), color_css(s)),
+            );
+        }
+    }
+    if let Some(o) = n.style.outline
+        && o.visible
+        && o.width > 0.0
+    {
+        let kind = match o.style {
+            LineStyle::Solid => "solid",
+            LineStyle::Dashed => "dashed",
+            LineStyle::Dotted => "dotted",
+        };
         put(
-            "border",
-            format!("{} {kind} {}", px(n.style.stroke_width), color_css(s)),
+            "outline",
+            format!("{} {kind} {}", px(o.width), color_css(o.color)),
         );
+        if o.offset != 0.0 {
+            put("outlineOffset", px(o.offset));
+        }
+    }
+    let shadow_css: Vec<String> = n
+        .style
+        .shadows
+        .iter()
+        .filter(|s| s.visible)
+        .map(|s| {
+            format!(
+                "{}{} {} {} {} {}",
+                if s.inset { "inset " } else { "" },
+                px(s.x),
+                px(s.y),
+                px(s.blur),
+                px(s.spread),
+                color_css(s.color)
+            )
+        })
+        .collect();
+    if !shadow_css.is_empty() {
+        put("boxShadow", shadow_css.join(", "));
     }
     if let Some(r) = n.style.radii {
         put(
@@ -1458,7 +1724,8 @@ mod tests {
         assert_eq!(n.style.stroke_width, 2.0);
         assert!(!n.style.dash.is_empty());
         assert_eq!(n.style.corner_radius, 12.0);
-        assert_eq!(a.ignored, vec!["boxShadow".to_string()]);
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert_eq!(n.style.shadows.len(), 1);
         let back = computed(&n, None, true);
         assert_eq!(back["flexDirection"], "column");
         assert_eq!(back["borderRadius"], "12px");
@@ -1480,5 +1747,141 @@ mod tests {
         );
         let r = n.style.rough.unwrap();
         assert_eq!((r.roughness, r.fill_style), (2.0, FillStyle::CrossHatch));
+    }
+
+    fn rect() -> Node {
+        Node::new(NodeId(9), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0))
+    }
+
+    #[test]
+    fn box_shadow_lists() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "box-shadow: 0 2px 4px rgba(0,0,0,0.4), inset 1px 2px 3px 4px #ff0000, 5px 6px blue",
+            ),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty());
+        let s = &n.style.shadows;
+        assert_eq!(s.len(), 3);
+        assert!(!s[0].inset);
+        assert_eq!(
+            (s[0].x, s[0].y, s[0].blur, s[0].spread),
+            (0.0, 2.0, 4.0, 0.0)
+        );
+        assert_eq!(s[0].color, Color::rgba(0, 0, 0, 102));
+        assert!(s[1].inset);
+        assert_eq!(
+            (s[1].x, s[1].y, s[1].blur, s[1].spread),
+            (1.0, 2.0, 3.0, 4.0)
+        );
+        assert_eq!(s[2].color, Color::rgb(0, 0, 255));
+        let back = computed(&n, None, true);
+        assert_eq!(
+            back["boxShadow"],
+            "0px 2px 4px 0px rgba(0, 0, 0, 0.4), inset 1px 2px 3px 4px #ff0000, 5px 6px 0px 0px #0000ff"
+        );
+        let mut hidden = n.clone();
+        hidden.style.shadows[0].visible = false;
+        hidden.style.shadows[2].visible = false;
+        assert_eq!(
+            computed(&hidden, None, true)["boxShadow"],
+            "inset 1px 2px 3px 4px #ff0000"
+        );
+        apply(
+            &mut n,
+            &parse_inline("box-shadow: none"),
+            &Context::default(),
+        );
+        assert!(n.style.shadows.is_empty());
+        let bad = apply(
+            &mut n,
+            &parse_inline("box-shadow: 1px"),
+            &Context::default(),
+        );
+        assert_eq!(bad.ignored, vec!["boxShadow".to_string()]);
+    }
+
+    #[test]
+    fn outline_properties() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline("outline: 3px dashed #00ff00; outline-offset: 2px"),
+            &Context::default(),
+        );
+        let o = n.style.outline.unwrap();
+        assert_eq!((o.width, o.offset, o.style), (3.0, 2.0, LineStyle::Dashed));
+        assert_eq!(o.color, Color::rgb(0, 255, 0));
+        // The shorthand no longer touches the border.
+        assert!(n.style.stroke.is_none());
+        let back = computed(&n, None, true);
+        assert_eq!(back["outline"], "3px dashed #00ff00");
+        assert_eq!(back["outlineOffset"], "2px");
+        apply(
+            &mut n,
+            &parse_inline("outline-width: 5px; outline-style: dotted; outline-color: red"),
+            &Context::default(),
+        );
+        let o = n.style.outline.unwrap();
+        assert_eq!(
+            (o.width, o.style, o.color),
+            (5.0, LineStyle::Dotted, Color::rgb(255, 0, 0))
+        );
+        assert_eq!(o.offset, 2.0);
+        apply(&mut n, &parse_inline("outline: none"), &Context::default());
+        assert!(n.style.outline.is_none());
+    }
+
+    #[test]
+    fn border_widths_per_side() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline(
+                "border-width: 1px 2px 3px 4px; border-color: #000; border-style: dashed",
+            ),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(n.style.stroke_width, 4.0);
+        let back = computed(&n, None, true);
+        assert_eq!(back["borderTopWidth"], "1px");
+        assert_eq!(back["borderLeftWidth"], "4px");
+        assert_eq!(back["borderStyle"], "dashed");
+        assert!(!back.contains_key("border"));
+        apply(
+            &mut n,
+            &parse_inline("border-width: 2px 6px"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([2.0, 6.0, 2.0, 6.0]));
+        apply(
+            &mut n,
+            &parse_inline("border-width: 5px"),
+            &Context::default(),
+        );
+        assert_eq!((n.style.stroke_sides, n.style.stroke_width), (None, 5.0));
+        apply(
+            &mut n,
+            &parse_inline("border-bottom-width: 9px; border-top-width: 0"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([0.0, 5.0, 9.0, 5.0]));
+        apply(
+            &mut n,
+            &parse_inline("border: 1px solid red"),
+            &Context::default(),
+        );
+        assert_eq!((n.style.stroke_sides, n.style.stroke_width), (None, 1.0));
+        apply(
+            &mut n,
+            &parse_inline("border-left: 4px solid blue"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([1.0, 1.0, 1.0, 4.0]));
+        assert_eq!(n.style.stroke, Some(Color::rgb(0, 0, 255)));
     }
 }
