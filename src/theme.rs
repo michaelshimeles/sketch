@@ -121,15 +121,18 @@ pub fn palette(dark: bool) -> Palette {
             sidebar: Color32::from_gray(0xfa),
             inspector: Color32::WHITE,
             control: Color32::from_rgb(0xf4, 0xf4, 0xf5),
-            control_border: border,
+            // Darker than the separators: a field's edge must show against white and the
+            // #f4 control fill (the separator's #e5 is 1.2:1 against white).
+            control_border: Color32::from_gray(0xc8),
             field: Color32::WHITE,
             text: Color32::from_gray(0x0a),
             primary: Color32::from_rgb(0x14, 0x47, 0xe6),
             primary_text,
             selected: Color32::from_gray(0xf5),
             focus: Color32::from_gray(0xa1),
-            secondary: Color32::from_gray(0x73),
-            tertiary: Color32::from_gray(0x73),
+            // 5.3:1 on the #f4 control fill (the old #73 gave 4.3:1).
+            secondary: Color32::from_gray(0x66),
+            tertiary: Color32::from_gray(0x6b),
             separator: border,
             hover: Color32::from_black_alpha(10),
             pressed: Color32::from_black_alpha(22),

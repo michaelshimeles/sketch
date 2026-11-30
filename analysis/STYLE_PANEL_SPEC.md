@@ -287,6 +287,6 @@ Acceptance:
 | WP2 Effects | `agent/style-effects` | not started |
 | WP3 Guides | `agent/style-guides` | done (65101c1) |
 | WP4 Other styles | `agent/style-other` | done (d5be203) |
-| WP5 Panel polish | `agent/style-polish` | not started |
+| WP5 Panel polish | `agent/style-polish` | done (a7e785c) |
 | WP6 Video follow-ups | `agent/video-followups` | done (6f99c8d) |
 | WP7 Ship | `agent/inspector-layout` | waiting on WP1–WP6 |
