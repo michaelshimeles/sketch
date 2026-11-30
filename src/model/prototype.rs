@@ -12,13 +12,19 @@ pub struct Prototype {
 }
 
 impl Prototype {
-    pub fn remap_layers(&mut self, ids: &std::collections::HashMap<NodeId, NodeId>) {
+    pub fn remap_layers(
+        &mut self,
+        ids: &std::collections::HashMap<NodeId, NodeId>,
+        same_page: bool,
+    ) {
+        self.flow_start = false;
         for state in &mut self.states {
             state.links = std::mem::take(&mut state.links)
                 .into_iter()
                 .filter_map(|(id, target)| {
-                    ids.get(&id)
-                        .map(|&new| (new, ids.get(&target).copied().unwrap_or(target)))
+                    let source = *ids.get(&id)?;
+                    let destination = ids.get(&target).copied().or(same_page.then_some(target))?;
+                    Some((source, destination))
                 })
                 .collect();
             state.layers = std::mem::take(&mut state.layers)
@@ -124,5 +130,32 @@ impl Pose {
         } else {
             None
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_page_copy_drops_unmapped_links() {
+        let mut flow = Prototype {
+            flow_start: true,
+            ..Prototype::default()
+        };
+        flow.states[0]
+            .links
+            .extend([(NodeId(1), NodeId(3)), (NodeId(2), NodeId(4))]);
+        flow.remap_layers(
+            &[
+                (NodeId(1), NodeId(11)),
+                (NodeId(2), NodeId(12)),
+                (NodeId(3), NodeId(13)),
+            ]
+            .into(),
+            false,
+        );
+        assert_eq!(flow.states[0].links, [(NodeId(11), NodeId(13))].into());
+        assert!(!flow.flow_start);
     }
 }

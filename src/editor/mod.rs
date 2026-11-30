@@ -2531,7 +2531,7 @@ pub fn insert_subtrees_tx(
     }
     let remap = |c: &mut Node, map: &std::collections::HashMap<NodeId, NodeId>| {
         if let Some(prototype) = &mut c.prototype {
-            prototype.remap_layers(map);
+            prototype.remap_layers(map, same_page);
         }
 
         if let NodeKind::Connector { start, end, .. } = &mut c.kind {

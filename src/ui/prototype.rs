@@ -240,9 +240,10 @@ pub(super) fn section(ui: &mut Ui, ed: &mut Editor, selected: NodeId, state_inde
             }
             return;
         }
-        let mut changed = ui
-            .checkbox(&mut flow.flow_start, "Start playback here")
-            .changed();
+        let mut changed = ed.doc.root.contains(&frame)
+            && ui
+                .checkbox(&mut flow.flow_start, "Start playback here")
+                .changed();
         ui.label("Start state");
         changed |= pick_state(ui, "prototype-start", &flow.states, &mut flow.start, None);
         ui.horizontal(|ui| {
@@ -424,7 +425,29 @@ fn number(
 }
 
 fn save(ed: &mut Editor, frame: NodeId, flow: Prototype) {
+    let other_starts: Vec<_> = if flow.flow_start {
+        ed.doc
+            .root
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id != frame
+                    && ed
+                        .doc
+                        .get(id)
+                        .and_then(|node| node.prototype.as_ref())
+                        .is_some_and(|prototype| prototype.flow_start)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     ed.edit_coalescing("Edit prototype", "prototype", |tx| {
+        for id in other_starts {
+            if let Some(prototype) = tx.node_mut(id).and_then(|node| node.prototype.as_mut()) {
+                prototype.flow_start = false;
+            }
+        }
         if let Some(node) = tx.node_mut(frame) {
             node.prototype = Some(flow);
         }
@@ -594,7 +617,7 @@ mod tests {
         let mut flow = restored.nodes[&frame].prototype.clone().unwrap();
         let new_sidebar = NodeId(100);
         let new_toggle = NodeId(101);
-        flow.remap_layers(&[(sidebar, new_sidebar), (toggle, new_toggle)].into());
+        flow.remap_layers(&[(sidebar, new_sidebar), (toggle, new_toggle)].into(), true);
         assert_eq!(flow.states[0].clicks[&new_toggle].target, 1);
         assert_eq!(flow.states[1].layers[&new_sidebar].width, Some(0.0));
     }

@@ -752,11 +752,48 @@ pub fn attach(project: &Path, src: &Path) -> Result<Attachment, String> {
     })
 }
 
+/// Resolve an existing attachment within the project's own attachment directory.
+pub fn attachment_path(project: &Path, file: &str) -> Option<PathBuf> {
+    use std::path::Component::Normal;
+    let mut parts = Path::new(file).components();
+    let (Some(Normal(dir)), Some(Normal(name)), None) = (parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if dir != ATTACHMENTS_DIR {
+        return None;
+    }
+    let path = project.canonicalize().ok()?.join(dir).join(name);
+    if path.canonicalize().ok()? == path && path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn attachment_resolver_rejects_external_paths() {
+    let temp = std::env::temp_dir().join(format!("sketch-attachment-{}", crate::project::new_id()));
+    let project = temp.join("project");
+    let attachments = project.join(ATTACHMENTS_DIR);
+    std::fs::create_dir_all(&attachments).unwrap();
+    let outside = temp.join("outside.png");
+    std::fs::write(&outside, b"outside").unwrap();
+    std::fs::write(attachments.join("inside.png"), b"inside").unwrap();
+    std::os::unix::fs::symlink(&outside, attachments.join("link.png")).unwrap();
+    assert!(attachment_path(&project, "attachments/inside.png").is_some());
+    assert!(attachment_path(&project, outside.to_str().unwrap()).is_none());
+    assert!(attachment_path(&project, "attachments/../../outside.png").is_none());
+    assert!(attachment_path(&project, "attachments/link.png").is_none());
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
 /// Remove attachment files that no longer belong to a message.
 pub fn remove_files(project: &Path, gone: &[Attachment]) {
     for a in gone {
-        if !a.file.contains("..") {
-            let _ = std::fs::remove_file(project.join(&a.file));
+        if let Some(path) = attachment_path(project, &a.file) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

@@ -2016,7 +2016,7 @@ fn clone_subtree(
         c.id = map[&n.id];
         c.children = n.children.iter().map(|x| map[x]).collect();
         if let Some(prototype) = &mut c.prototype {
-            prototype.remap_layers(&map);
+            prototype.remap_layers(&map, true);
         }
         if let NodeKind::Connector { start, end, .. } = &mut c.kind {
             for b in [start, end].into_iter().flatten() {

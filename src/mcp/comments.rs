@@ -279,7 +279,7 @@ pub fn get_thread(ed: &mut Editor, a: &Map<String, Value>) -> ToolResult {
                 .attachments
                 .iter()
                 .map(|f| {
-                    let path = dir.map(|d| d.join(&f.file));
+                    let path = dir.and_then(|d| crate::comments::attachment_path(d, &f.file));
                     if f.is_image()
                         && f.size <= INLINE_IMAGE
                         && f.mime != "image/svg+xml"

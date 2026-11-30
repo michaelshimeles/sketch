@@ -511,20 +511,16 @@ fn start_preview(ed: &mut Editor, st: &mut UiState) {
         .selection
         .first()
         .and_then(|&id| super::prototype::frame_for(&ed.doc, id));
-    let start = ed.doc.root.iter().copied().find(|id| {
+    let designated = ed.doc.root.iter().copied().filter(|&id| {
         ed.doc
-            .get(*id)
+            .get(id)
             .and_then(|node| node.prototype.as_ref())
             .is_some_and(|flow| flow.flow_start)
     });
-    st.player = if let Some(id) = start.or(selected) {
-        super::prototype::Player::new(&ed.doc, id)
-    } else {
-        ed.doc
-            .root
-            .iter()
-            .find_map(|&id| super::prototype::Player::new(&ed.doc, id))
-    };
+    st.player = designated
+        .chain(selected)
+        .chain(ed.doc.root.iter().copied())
+        .find_map(|id| super::prototype::Player::new(&ed.doc, id));
     if st.player.is_some() {
         st.preview = true;
         return;
@@ -764,8 +760,11 @@ pub(super) fn generate_prompt(
     };
     let top = screen(world.x, world.y);
     let bottom = screen(world.x + world.w, world.y + world.h);
-    let half = PROMPT_W / 2.0 + FLOAT_INSET;
-    let x = ((top.x + bottom.x) / 2.0).clamp(canvas.left() + half, canvas.right() - half);
+    let width = PROMPT_W.min((canvas.width() - 2.0 * FLOAT_INSET).max(1.0));
+    let half = (width / 2.0 + FLOAT_INSET).min(canvas.width() / 2.0);
+    let travel = (canvas.width() / 2.0 - half).max(0.0);
+    let x =
+        canvas.center().x + ((top.x + bottom.x) / 2.0 - canvas.center().x).clamp(-travel, travel);
     let y = (bottom.y + 8.0).min(canvas.bottom() - 220.0);
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     egui::Area::new(Id::new("workspace-generate-prompt"))
@@ -775,7 +774,7 @@ pub(super) fn generate_prompt(
         .show(ctx, |ui| {
             let p = theme::pal(ui);
             float_frame(ui).show(ui, |ui| {
-                ui.set_width(PROMPT_W);
+                ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = theme::ROW_GAP + 2.0;
                 ui.horizontal(|ui| {
                     let r = ui

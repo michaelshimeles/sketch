@@ -921,9 +921,12 @@ fn message(
             }
             for f in &m.attachments {
                 if attachment_chip(ui, f, None).clicked()
-                    && let Some(dir) = &ed.project_dir
+                    && let Some(path) = ed
+                        .project_dir
+                        .as_deref()
+                        .and_then(|dir| comments::attachment_path(dir, &f.file))
                 {
-                    acts.push(Act::Open(dir.join(&f.file)));
+                    acts.push(Act::Open(path));
                 }
             }
             if !m.reactions.is_empty() {
