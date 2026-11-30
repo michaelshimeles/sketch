@@ -505,16 +505,10 @@ fn nothing_selected(ui: &mut Ui, ed: &mut Editor) {
     separator(ui);
     ui.label(title_text("Pencil"));
     row(ui, "Width", |ui| {
-        ui.add(
-            egui::Slider::new(&mut ed.ink_width, 0.5..=24.0)
-                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.65 }),
-        )
+        compact_slider(ui, "Width", &mut ed.ink_width, 0.5..=24.0, 0.1);
     });
     row(ui, "Smoothing", |ui| {
-        ui.add(
-            egui::Slider::new(&mut ed.ink_smoothing, 0.0..=1.0)
-                .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.65 }),
-        )
+        compact_slider(ui, "Smoothing", &mut ed.ink_smoothing, 0.0..=1.0, 0.01);
     });
     row(ui, "Color", |ui| {
         let mut c = c32(ed.ink_color);
@@ -522,6 +516,61 @@ fn nothing_selected(ui: &mut Ui, ed: &mut Editor) {
             ed.ink_color = from32(c);
         }
     });
+}
+
+fn compact_slider(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+) {
+    const THUMB: egui::Vec2 = egui::vec2(12.0, 4.0);
+    let p = theme::pal(ui);
+    let response = ui
+        .scope(|ui| {
+            let style = ui.style_mut();
+            style.spacing.slider_rail_height = 0.0;
+            for visuals in [
+                &mut style.visuals.widgets.inactive,
+                &mut style.visuals.widgets.hovered,
+                &mut style.visuals.widgets.active,
+            ] {
+                visuals.bg_fill = egui::Color32::TRANSPARENT;
+                visuals.fg_stroke = egui::Stroke::NONE;
+            }
+            ui.add(
+                egui::Slider::new(value, range.clone())
+                    .show_value(false)
+                    .trailing_fill(false)
+                    .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.0 }),
+            )
+        })
+        .inner;
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *value, label));
+    let left = response.rect.left_center();
+    let right = response.rect.right_center();
+    let progress = ((*value - range.start()) / (range.end() - range.start())) as f32;
+    let center = left.lerp(right, progress.clamp(0.0, 1.0));
+    let painter = ui.painter();
+    painter.line_segment([left, right], egui::Stroke::new(2.0, p.control_border));
+    painter.line_segment([left, center], egui::Stroke::new(2.0, p.primary));
+    painter.rect_filled(
+        egui::Rect::from_center_size(center, THUMB),
+        1.0,
+        if response.has_focus() || response.dragged() {
+            p.text
+        } else {
+            p.icon
+        },
+    );
+    ui.add_sized(
+        egui::vec2(0.0, theme::COMPACT_ROW_HEIGHT),
+        egui::DragValue::new(value)
+            .range(range)
+            .speed(speed)
+            .max_decimals(2),
+    );
 }
 
 /// What a click on empty canvas shows: the page's name and canvas color.
@@ -555,6 +604,8 @@ fn page_section(ui: &mut Ui, ed: &mut Editor, light_canvas: bool) {
             egui::TextEdit::singleline(&mut text)
                 .id(draft.with("field"))
                 .margin(FIELD_PADDING)
+                .horizontal_align(egui::Align::Center)
+                .vertical_align(egui::Align::Center)
                 .min_size(egui::vec2(0.0, theme::COMPACT_ROW_HEIGHT))
                 .font(egui::TextStyle::Monospace)
                 .desired_width(64.0),
@@ -1116,6 +1167,8 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             egui::TextEdit::multiline(&mut t)
                 .desired_rows(2)
                 .margin(FIELD_PADDING)
+                .horizontal_align(egui::Align::Center)
+                .vertical_align(egui::Align::Center)
                 .desired_width(f32::INFINITY),
         );
         if r.changed() {
