@@ -371,9 +371,9 @@ Branch `agent/fix-guides`. Owns `src/render/guides.rs`,
   snap line. Hidden guides and guides of other frames don't snap.
 
 Acceptance:
-- [ ] A 45° rotated frame's first column edge is drawn along the rotated
+- [x] A 45° rotated frame's first column edge is drawn along the rotated
   axis (test on the generated geometry).
-- [ ] Dragging a rect to 2px from a column edge lands it on the edge
+- [x] Dragging a rect to 2px from a column edge lands it on the edge
   (test); with the guide hidden it doesn't.
 
 ### FX5. Video
@@ -430,6 +430,6 @@ owner.
 | FX1 Panel | `agent/fix-panel` | in progress |
 | FX2 Shadows | `agent/fix-shadows` | in progress |
 | FX3 Filters | `agent/fix-filters` | in progress |
-| FX4 Guides | `agent/fix-guides` | in progress |
+| FX4 Guides | `agent/fix-guides` | done (SHA) |
 | FX5 Video | `agent/fix-video` | in progress |
 | FX6 Integrate | `agent/inspector-layout` | waiting |

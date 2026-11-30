@@ -3,7 +3,7 @@
 
 use super::mesh::MeshBuilder;
 use super::scene::{View, rgba};
-use crate::geom::Rect;
+use crate::geom::{Rect, V2, v2};
 use crate::model::{Guide, GuideAlign, GuideKind};
 
 /// Tracks past this count add nothing a person can see; it also bounds the work per frame.
@@ -42,6 +42,93 @@ pub fn tracks(g: &Guide, extent: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// Rotation of a frame in radians. Sketch has no layer rotation yet, so every frame is upright;
+/// this is the one place to read it from once nodes can rotate. Guides, drawing and snapping
+/// all go through it.
+pub fn frame_angle(_frame: &crate::model::Node) -> f64 {
+    0.0
+}
+
+fn rotate_about(p: V2, c: V2, angle: f64) -> V2 {
+    let (s, co) = angle.sin_cos();
+    let d = p - c;
+    c + v2(d.x * co - d.y * s, d.x * s + d.y * co)
+}
+
+/// World-space quads (corner order around the quad) a guide covers on a frame at `wr` that is
+/// rotated by `angle` radians about its center. Grid lines get `line_w` world units of width.
+pub fn guide_quads(g: &Guide, wr: &Rect, angle: f64, line_w: f64) -> Vec<[V2; 4]> {
+    let c = wr.center();
+    let quad = |r: Rect| {
+        [
+            v2(r.x, r.y),
+            v2(r.right(), r.y),
+            v2(r.right(), r.bottom()),
+            v2(r.x, r.bottom()),
+        ]
+        .map(|p| rotate_about(p, c, angle))
+    };
+    match g.kind {
+        GuideKind::Grid => {
+            if g.size < 1.0 {
+                return Vec::new();
+            }
+            let nx = ((wr.w / g.size).floor() as u32).min(MAX_TRACKS);
+            let ny = ((wr.h / g.size).floor() as u32).min(MAX_TRACKS);
+            let mut out = Vec::new();
+            for i in 0..=nx {
+                let x = wr.x + f64::from(i) * g.size;
+                out.push(quad(Rect::new(x - line_w / 2.0, wr.y, line_w, wr.h)));
+            }
+            for i in 0..=ny {
+                let y = wr.y + f64::from(i) * g.size;
+                out.push(quad(Rect::new(wr.x, y - line_w / 2.0, wr.w, line_w)));
+            }
+            out
+        }
+        GuideKind::Columns => tracks(g, wr.w)
+            .into_iter()
+            .map(|(s, l)| quad(Rect::new(wr.x + s, wr.y, l, wr.h)))
+            .collect(),
+        GuideKind::Rows => tracks(g, wr.h)
+            .into_iter()
+            .map(|(s, l)| quad(Rect::new(wr.x, wr.y + s, wr.w, l)))
+            .collect(),
+    }
+}
+
+/// World x positions of the vertical lines and y positions of the horizontal lines a guide
+/// over the upright frame at `wr` offers to snap to: track edges, or grid lines.
+pub fn snap_lines(g: &Guide, wr: &Rect) -> (Vec<f64>, Vec<f64>) {
+    match g.kind {
+        GuideKind::Grid => {
+            if g.size < 1.0 {
+                return (Vec::new(), Vec::new());
+            }
+            let nx = ((wr.w / g.size).floor() as u32).min(MAX_TRACKS);
+            let ny = ((wr.h / g.size).floor() as u32).min(MAX_TRACKS);
+            (
+                (0..=nx).map(|i| wr.x + f64::from(i) * g.size).collect(),
+                (0..=ny).map(|i| wr.y + f64::from(i) * g.size).collect(),
+            )
+        }
+        GuideKind::Columns => (
+            tracks(g, wr.w)
+                .into_iter()
+                .flat_map(|(s, l)| [wr.x + s, wr.x + s + l])
+                .collect(),
+            Vec::new(),
+        ),
+        GuideKind::Rows => (
+            Vec::new(),
+            tracks(g, wr.h)
+                .into_iter()
+                .flat_map(|(s, l)| [wr.y + s, wr.y + s + l])
+                .collect(),
+        ),
+    }
+}
+
 /// Draw every visible guide of every visible frame, clipped to the frame and the canvas.
 pub(super) fn draw(mb: &mut MeshBuilder, v: &View) {
     let canvas = v.canvas_rect();
@@ -56,6 +143,19 @@ pub(super) fn draw(mb: &mut MeshBuilder, v: &View) {
         let Some(wr) = v.doc.world_rect(id) else {
             continue;
         };
+        let angle = frame_angle(n);
+        if angle != 0.0 {
+            mb.set_clip(Some(canvas));
+            for g in n.style.guides.iter().filter(|g| g.visible) {
+                let w = 1.0 / v.camera.zoom;
+                for q in guide_quads(g, &wr, angle, w) {
+                    let pts = q.map(|p| v.camera.world_to_screen(p) + v.offset);
+                    let path = MeshBuilder::polygon_path(&pts, true);
+                    mb.fill_path(&path, rgba(g.color), lyon::path::FillRule::NonZero);
+                }
+            }
+            continue;
+        }
         let Some(clip) = v.rect_to_screen(&wr).intersection(&canvas) else {
             continue;
         };

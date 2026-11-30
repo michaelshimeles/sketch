@@ -635,6 +635,52 @@ impl Editor {
         out
     }
 
+    /// Visible guide lines of the frames that hold `ids`, for snapping. Hidden guides, guides of
+    /// other frames and guides of rotated frames (their lines aren't axis aligned) don't count.
+    fn guide_lines(&self, ids: &[NodeId]) -> (Vec<snap::Line>, Vec<snap::Line>) {
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        if !self.show_guides {
+            return (xs, ys);
+        }
+        let mut frames: Vec<NodeId> = Vec::new();
+        for id in ids {
+            let mut cur = self.doc.get(*id).and_then(|n| n.parent);
+            while let Some(p) = cur {
+                let Some(n) = self.doc.get(p) else { break };
+                if n.is_frame() {
+                    if !frames.contains(&p) {
+                        frames.push(p);
+                    }
+                    break;
+                }
+                cur = n.parent;
+            }
+        }
+        for f in frames {
+            let Some(n) = self.doc.get(f) else { continue };
+            if crate::render::guides::frame_angle(n) != 0.0 {
+                continue;
+            }
+            let Some(wr) = self.doc.world_rect(f) else {
+                continue;
+            };
+            for g in n.style.guides.iter().filter(|g| g.visible) {
+                let (gx, gy) = crate::render::guides::snap_lines(g, &wr);
+                xs.extend(gx.into_iter().map(|pos| snap::Line {
+                    pos,
+                    lo: wr.y,
+                    hi: wr.bottom(),
+                }));
+                ys.extend(gy.into_iter().map(|pos| snap::Line {
+                    pos,
+                    lo: wr.x,
+                    hi: wr.right(),
+                }));
+            }
+        }
+        (xs, ys)
+    }
+
     /// Topmost frame (deepest first) containing world point `p`, excluding `exclude` subtrees.
     pub fn frame_at(&self, p: V2, exclude: &[NodeId]) -> Option<NodeId> {
         let excluded: Vec<NodeId> = exclude
@@ -1233,11 +1279,14 @@ impl Editor {
                 if self.snapping_active() {
                     let ids: Vec<NodeId> = origins.iter().map(|(id, _)| *id).collect();
                     let cands = self.snap_candidates(&ids);
-                    let (sx, sy, guides) = snap::snap_rect(
+                    let (lx, ly) = self.guide_lines(&ids);
+                    let (sx, sy, guides) = snap::snap_rect_lines(
                         &moved,
                         [true; 3],
                         [true; 3],
                         &cands,
+                        &lx,
+                        &ly,
                         self.snap_threshold(),
                     );
                     moved = moved.translate(v2(sx, sy));
@@ -1518,7 +1567,9 @@ impl Editor {
             let cands = self.snap_candidates(&ids);
             let ux = [hx == 0.0, false, hx == 1.0];
             let uy = [hy == 0.0, false, hy == 1.0];
-            let (sx, sy, _) = snap::snap_rect(&r, ux, uy, &cands, self.snap_threshold());
+            let (lx, ly) = self.guide_lines(&ids);
+            let (sx, sy, _) =
+                snap::snap_rect_lines(&r, ux, uy, &cands, &lx, &ly, self.snap_threshold());
             if hx == 0.0 {
                 r.x += sx;
                 r.w -= sx

@@ -43,6 +43,15 @@ fn best_offset(
     best
 }
 
+/// Guide lines of a frame a layer may snap to: `pos` is the world coordinate, `lo..hi` the
+/// extent drawn as the snap line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    pub pos: f64,
+    pub lo: f64,
+    pub hi: f64,
+}
+
 /// Snap a moving rectangle. `use_x/use_y` select which anchors of `moving` may snap per axis
 /// (left, center, right / top, middle, bottom). Returns the correction and the guides.
 pub fn snap_rect(
@@ -50,6 +59,20 @@ pub fn snap_rect(
     use_x: [bool; 3],
     use_y: [bool; 3],
     candidates: &[Rect],
+    threshold: f64,
+) -> (f64, f64, Vec<Guide>) {
+    snap_rect_lines(moving, use_x, use_y, candidates, &[], &[], threshold)
+}
+
+/// Like [`snap_rect`], and the anchors also snap to fixed lines: vertical lines at `lines_x`
+/// and horizontal lines at `lines_y` (frame guides).
+pub fn snap_rect_lines(
+    moving: &Rect,
+    use_x: [bool; 3],
+    use_y: [bool; 3],
+    candidates: &[Rect],
+    lines_x: &[Line],
+    lines_y: &[Line],
     threshold: f64,
 ) -> (f64, f64, Vec<Guide>) {
     let mx: Vec<f64> = anchors_x(moving)
@@ -64,8 +87,16 @@ pub fn snap_rect(
         .filter(|(_, u)| *u)
         .map(|(v, _)| v)
         .collect();
-    let dx = best_offset(&mx, candidates.iter().flat_map(anchors_x), threshold).unwrap_or(0.0);
-    let dy = best_offset(&my, candidates.iter().flat_map(anchors_y), threshold).unwrap_or(0.0);
+    let tx = candidates
+        .iter()
+        .flat_map(anchors_x)
+        .chain(lines_x.iter().map(|l| l.pos));
+    let ty = candidates
+        .iter()
+        .flat_map(anchors_y)
+        .chain(lines_y.iter().map(|l| l.pos));
+    let dx = best_offset(&mx, tx, threshold).unwrap_or(0.0);
+    let dy = best_offset(&my, ty, threshold).unwrap_or(0.0);
     let snapped = Rect::new(moving.x + dx, moving.y + dy, moving.w, moving.h);
     let mut guides = Vec::new();
     let eps = 1e-6;
@@ -74,6 +105,7 @@ pub fn snap_rect(
             candidates
                 .iter()
                 .flat_map(anchors_x)
+                .chain(lines_x.iter().map(|l| l.pos))
                 .any(|t| (t - m).abs() < eps)
         })
     {
@@ -92,6 +124,13 @@ pub fn snap_rect(
                     y1: u.bottom(),
                 });
             }
+            for l in lines_x.iter().filter(|l| (l.pos - v).abs() < eps) {
+                guides.push(Guide::V {
+                    x: v,
+                    y0: snapped.y.min(l.lo),
+                    y1: snapped.bottom().max(l.hi),
+                });
+            }
         }
     }
     if dy != 0.0
@@ -99,6 +138,7 @@ pub fn snap_rect(
             candidates
                 .iter()
                 .flat_map(anchors_y)
+                .chain(lines_y.iter().map(|l| l.pos))
                 .any(|t| (t - m).abs() < eps)
         })
     {
@@ -115,6 +155,13 @@ pub fn snap_rect(
                     y: v,
                     x0: u.x,
                     x1: u.right(),
+                });
+            }
+            for l in lines_y.iter().filter(|l| (l.pos - v).abs() < eps) {
+                guides.push(Guide::H {
+                    y: v,
+                    x0: snapped.x.min(l.lo),
+                    x1: snapped.right().max(l.hi),
                 });
             }
         }
