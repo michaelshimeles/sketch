@@ -13,6 +13,7 @@ use crate::model::{
 use crate::theme;
 use egui::{RichText, Ui};
 
+mod other_styles;
 mod picker;
 mod tokens;
 
@@ -465,6 +466,7 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 separator(ui);
                 sketch_section(ui, ed, &ids, &first);
             }
+            other_styles::section(ui, ed, &ids, &first);
             separator(ui);
             export_section(ui, ed, st);
             // Video export of the selected layer, as in Paper's panel after Export.

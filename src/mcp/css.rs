@@ -508,6 +508,8 @@ pub struct Applied {
     /// `right` / `bottom` offsets to resolve once the size is known.
     pub right: Option<f64>,
     pub bottom: Option<f64>,
+    /// Keys removed from `other_css` by `none` or an empty value (not reported as ignored).
+    pub removed: Vec<String>,
 }
 
 fn axis_set(n: &mut Node, axis: usize, s: Sizing) {
@@ -846,10 +848,15 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
             | "maxHeight" | "zIndex" | "cursor" | "whiteSpace" | "fontFamily" | "wordBreak"
             | "overflowWrap" => {
                 // Accepted without an equivalent; harmless. fontFamily: Inter is the only face.
-                !matches!(
+                if matches!(
                     k.as_str(),
                     "minWidth" | "minHeight" | "maxWidth" | "maxHeight"
-                )
+                ) {
+                    capture_other(n, k, v, &mut a);
+                    false
+                } else {
+                    true
+                }
             }
             "overflow" if n.is_frame() => {
                 if let NodeKind::Frame { clip } = &mut n.kind {
@@ -1168,15 +1175,143 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 Err(_) => false,
             },
-            _ => false,
+            _ => {
+                // No mapping at all (not a layout property that failed its guard): keep the
+                // declaration in `other_css` so it survives, and still report it.
+                if !GUARDED.contains(&k.as_str()) {
+                    capture_other(n, k, v, &mut a);
+                }
+                false
+            }
         };
-        if !ok && !a.ignored.contains(k) {
+        if !ok && !a.ignored.contains(k) && !a.removed.contains(k) {
             a.ignored.push(k.clone());
         }
     }
     // A token reference on a property Sketch can't use would never have an effect.
     n.tokens.retain(|k, _| !a.ignored.contains(k));
     a
+}
+
+/// Properties with an arm in `apply` that only fires for some layers (frames, text). A
+/// declaration for another kind of layer falls through to the catch-all, but Sketch deliberately
+/// replaces these (auto layout, text style, fills), so they are not kept as other styles.
+const GUARDED: &[&str] = &[
+    "flexDirection",
+    "flexWrap",
+    "gap",
+    "rowGap",
+    "columnGap",
+    "padding",
+    "paddingTop",
+    "paddingRight",
+    "paddingBottom",
+    "paddingLeft",
+    "paddingInline",
+    "paddingBlock",
+    "justifyContent",
+    "alignItems",
+    "overflow",
+    "backgroundColor",
+    "background",
+    "backgroundImage",
+    "fill",
+    "color",
+    "fontWeight",
+    "fontStyle",
+    "lineHeight",
+    "letterSpacing",
+    "textAlign",
+    "textDecoration",
+    "textDecorationLine",
+];
+
+/// Store (or replace) one declaration in `other_css`. `none` or an empty value removes it;
+/// removing something that was stored counts as handled, anything else stays "unsupported".
+fn capture_other(n: &mut Node, key: &str, value: &str, a: &mut Applied) {
+    let key = camel(key);
+    let value = value.trim();
+    let list = &mut n.style.other_css;
+    let at = list.iter().position(|(k, _)| *k == key);
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        if let Some(i) = at {
+            list.remove(i);
+            a.removed.push(key);
+        }
+    } else if let Some(i) = at {
+        list[i].1 = value.to_string();
+    } else {
+        list.push((key, value.to_string()));
+    }
+}
+
+/// `textStroke` → `text-stroke`; vendor prefixes keep their leading dash.
+pub fn kebab(key: &str) -> String {
+    let mut out = String::new();
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    for p in ["webkit-", "moz-", "ms-", "o-"] {
+        if out.starts_with(p) {
+            out.insert(0, '-');
+            break;
+        }
+    }
+    out
+}
+
+/// SVG presentation attributes that are safe to pass through on a group. Properties Sketch
+/// already writes itself (fill, stroke, opacity, transform, filter, clip, mask) stay out.
+const SVG_PRESENTATION: &[&str] = &[
+    "clip-rule",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "color-rendering",
+    "cursor",
+    "dominant-baseline",
+    "fill-rule",
+    "font-size-adjust",
+    "font-stretch",
+    "font-variant",
+    "image-rendering",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "pointer-events",
+    "shape-rendering",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dashoffset",
+    "text-anchor",
+    "text-rendering",
+    "vector-effect",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// ` name="value"` attributes for the declarations that are valid SVG presentation attributes.
+/// Everything else is skipped, as are values that reference other resources.
+pub fn svg_attrs(other: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (k, v) in other {
+        let name = kebab(k);
+        if !SVG_PRESENTATION.contains(&name.as_str()) || v.to_ascii_lowercase().contains("url(") {
+            continue;
+        }
+        let v = v
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
+        out.push_str(&format!(" {name}=\"{v}\""));
+    }
+    out
 }
 
 fn set_dash(n: &mut Node, style: &str) {
@@ -1658,6 +1793,10 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
             .into(),
         );
     }
+    for (k, v) in &n.style.other_css {
+        m.entry(k.clone())
+            .or_insert_with(|| Value::String(v.clone()));
+    }
     m
 }
 
@@ -1883,5 +2022,128 @@ mod tests {
         );
         assert_eq!(n.style.stroke_sides, Some([1.0, 1.0, 1.0, 4.0]));
         assert_eq!(n.style.stroke, Some(Color::rgb(0, 0, 255)));
+    }
+
+    fn other(n: &Node) -> Vec<(&str, &str)> {
+        n.style
+            .other_css
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn unmapped_declarations_are_kept_and_still_reported() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "transform: rotate(5deg); cursor-x: 1; -webkit-text-fill-color: red; min-width: 10px; width: 40px",
+            ),
+            &Context::default(),
+        );
+        assert_eq!(
+            other(&n),
+            vec![
+                ("transform", "rotate(5deg)"),
+                ("cursorX", "1"),
+                ("webkitTextFillColor", "red"),
+                ("minWidth", "10px"),
+            ]
+        );
+        assert_eq!(
+            a.ignored,
+            vec!["transform", "cursorX", "webkitTextFillColor", "minWidth"]
+        );
+        assert_eq!(n.rect.w, 40.0, "mapped declarations still apply");
+        let back = computed(&n, None, true);
+        assert_eq!(back["transform"], "rotate(5deg)");
+        assert_eq!(back["webkitTextFillColor"], "red");
+    }
+
+    #[test]
+    fn same_property_replaces_and_none_or_empty_removes() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline("transform: rotate(5deg); filter-x: a"),
+            &Context::default(),
+        );
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: scale(2)"),
+            &Context::default(),
+        );
+        assert_eq!(other(&n), vec![("transform", "scale(2)"), ("filterX", "a")]);
+        assert_eq!(a.ignored, vec!["transform"]);
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: none"),
+            &Context::default(),
+        );
+        assert_eq!(other(&n), vec![("filterX", "a")]);
+        assert!(
+            a.ignored.is_empty(),
+            "a removal is not an unsupported style"
+        );
+        let a = apply(
+            &mut n,
+            &[("filterX".to_string(), "  ".to_string())],
+            &Context::default(),
+        );
+        assert!(n.style.other_css.is_empty());
+        assert!(a.ignored.is_empty());
+        // Removing what was never stored stays unsupported.
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: none"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["transform"]);
+    }
+
+    #[test]
+    fn layout_only_properties_are_not_kept() {
+        let mut n = rect(); // not a frame, not text
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "display: flex; position: absolute; flex-direction: row; gap: 4px; padding: 4px; font-weight: 700; color: red; align-items: center; justify-content: center; overflow: hidden",
+            ),
+            &Context::default(),
+        );
+        assert!(n.style.other_css.is_empty(), "{:?}", n.style.other_css);
+        let _ = a;
+    }
+
+    #[test]
+    fn bad_values_of_mapped_properties_are_reported_not_kept() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline("box-shadow: nonsense"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["boxShadow"]);
+        assert!(n.style.other_css.is_empty());
+    }
+
+    #[test]
+    fn svg_passes_through_only_presentation_attributes() {
+        let o = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let attrs = svg_attrs(&[
+            o("pointerEvents", "none"),
+            o("strokeLinecap", "round"),
+            o("transform", "rotate(5deg)"),
+            o("cursor", "url(http://x/y.cur)"),
+            o("markerEnd", "a\"b"),
+        ]);
+        assert_eq!(
+            attrs,
+            " pointer-events=\"none\" stroke-linecap=\"round\" marker-end=\"a&quot;b\""
+        );
+        assert_eq!(kebab("webkitTextStroke"), "-webkit-text-stroke");
+        assert_eq!(kebab("WebkitTextStroke"), "-webkit-text-stroke");
+        assert_eq!(kebab("minWidth"), "min-width");
     }
 }

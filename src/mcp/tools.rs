@@ -466,7 +466,9 @@ pub fn definitions() -> Vec<Value> {
              <svg> markup is imported as vector layers.\n\
              - layer-name=\"...\" names layers; <x-sketch-clone node-id=\"ID\" style=\"...\"/> \
              clones an existing node.\n\
-             Returns the ids of the created top-level layers and the styles that were ignored.",
+             Returns the ids of the created top-level layers and the styles Sketch can't render \
+             (ignoredStyles). Those are still stored on the layer and returned by get_computed_styles \
+             and get_jsx; `prop: none` removes one.",
             json!({
                 "html": {"type": "string", "description": "HTML to parse into layers."},
                 "targetNodeId": {"type": "string", "description": "Target node id, or \"root\" for the page."},
@@ -509,7 +511,9 @@ pub fn definitions() -> Vec<Value> {
             "update_styles",
             "Update styles on one or more nodes (camelCase CSS, like React.CSSProperties). Setting \
              left/top on an artboard moves it. Hand-drawn keys: sketch, roughness, fillStyle, \
-             strokeStyle, seed. Styles with no effect are returned under ignoredStyles.",
+             strokeStyle, seed. Styles Sketch can't render are returned under ignoredStyles but kept on the layer \
+             (shown as Other styles, returned by get_computed_styles); setting one again replaces \
+             it, and `none` or an empty value removes it.",
             json!({"updates": {"type": "array", "description": "Each item applies styles to nodeIds.", "items": {
                 "type": "object",
                 "properties": {
