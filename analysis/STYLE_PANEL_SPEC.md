@@ -432,4 +432,4 @@ owner.
 | FX3 Filters | `agent/fix-filters` | done (264d763) |
 | FX4 Guides | `agent/fix-guides` | done (722772a) |
 | FX5 Video | `agent/fix-video` | done (630eafe) |
-| FX6 Integrate | `agent/inspector-layout` | waiting |
+| FX6 Integrate | `agent/inspector-layout` | merged; 323 tests pass; push and PR wait for approval |
