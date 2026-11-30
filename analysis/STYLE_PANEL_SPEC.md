@@ -352,11 +352,11 @@ parts of `src/render/gpu.rs` and `src/render/frame.rs`.
   the full window. Backdrop filters read only the area under the layer.
 
 Acceptance:
-- [ ] A 50% opacity white square with brightness(50%) over black gives the
+- [x] A 50% opacity white square with brightness(50%) over black gives the
   CSS value (about 64 of 255), not the pre-change one (test).
-- [ ] A blurred 20×20 layer in a 1600×1000 viewport allocates or uses a
+- [x] A blurred 20×20 layer in a 1600×1000 viewport allocates or uses a
   pass no larger than its bounds plus reach (test on the computed rect).
-- [ ] All existing `tests/style_filters.rs` tests and `tests/perf.rs` pass.
+- [x] All existing `tests/style_filters.rs` tests and `tests/perf.rs` pass.
 
 ### FX4. Guides
 
@@ -429,7 +429,7 @@ owner.
 | WP7 Ship | `agent/inspector-layout` | all six merged and checked; push and PR wait for approval |
 | FX1 Panel | `agent/fix-panel` | in progress |
 | FX2 Shadows | `agent/fix-shadows` | done (b618407) |
-| FX3 Filters | `agent/fix-filters` | in progress |
+| FX3 Filters | `agent/fix-filters` | done (264d763) |
 | FX4 Guides | `agent/fix-guides` | in progress |
 | FX5 Video | `agent/fix-video` | in progress |
 | FX6 Integrate | `agent/inspector-layout` | waiting |

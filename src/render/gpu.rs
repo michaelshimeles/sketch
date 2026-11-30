@@ -1,5 +1,6 @@
 //! wgpu pipeline for canvas batches, plus offscreen rendering for screenshots and PNG export.
 
+use super::filters;
 use super::mesh::Vertex;
 use super::scene::{CanvasFrame, Item, ItemScope};
 use super::tess;
@@ -962,6 +963,17 @@ impl CanvasRenderer {
         items.len().saturating_sub(1)
     }
 
+    /// A world rect in logical screen px.
+    fn screen_rect(cx: &Ctx, r: &Rect) -> Rect {
+        let cam = cx.frame.camera;
+        Rect::new(
+            (r.x - cam.pan.x) * cam.zoom + cx.frame.offset.x,
+            (r.y - cam.pan.y) * cam.zoom + cx.frame.offset.y,
+            r.w * cam.zoom,
+            r.h * cam.zoom,
+        )
+    }
+
     /// A quad or mask drawn from `tex`, for compositing a filtered layer or backdrop.
     #[allow(clippy::too_many_arguments)]
     fn texture_draw(
@@ -973,18 +985,16 @@ impl CanvasRenderer {
         world: bool,
         blend: usize,
         clip: Option<Rect>,
+        opacity: f64,
+        bounds: Rect,
     ) -> Option<Draw> {
-        let cam = cx.frame.camera;
         let vp = cx.frame.viewport;
         let sc = match clip {
-            Some(c) => vp.intersection(&Rect::new(
-                (c.x - cam.pan.x) * cam.zoom + cx.frame.offset.x,
-                (c.y - cam.pan.y) * cam.zoom + cx.frame.offset.y,
-                c.w * cam.zoom,
-                c.h * cam.zoom,
-            ))?,
+            Some(c) => vp.intersection(&Self::screen_rect(cx, &c))?,
             None => vp,
         };
+        // Only the layer's bounds can have changed.
+        let sc = sc.intersection(&bounds)?;
         let quad;
         let mesh = match mesh {
             Some(m) => m,
@@ -992,7 +1002,7 @@ impl CanvasRenderer {
                 let (w, h) = (cx.size[0] as f32 / cx.scale, cx.size[1] as f32 / cx.scale);
                 let v = |x: f32, y: f32| Vertex {
                     pos: [x, y],
-                    color: [1.0; 4],
+                    color: [1.0, 1.0, 1.0, opacity as f32],
                     uv: [0.0; 2],
                     kind: super::mesh::PAINT_BACKDROP,
                     _pad: 0,
@@ -1141,29 +1151,43 @@ impl CanvasRenderer {
                 continue;
             };
             push_run(&mut ops, run, i);
+            let size = cx.size;
+            let vp = cx.frame.viewport;
+            let scale = cx.scale as f64;
             if !scope.backdrop.is_empty() {
-                // What is already drawn, filtered, shows through the layer's shape.
-                self.flush(enc, cx, depth, &mut ops, &mut cleared, clear, None);
-                let filtered = self.fx.run(
-                    device,
-                    enc,
-                    &surfaces.levels[depth].view,
-                    scratch,
-                    &scope.backdrop,
-                    px,
-                );
-                if let Some(d) = self.texture_draw(
-                    device,
-                    cx,
-                    &filtered,
-                    Some(&scope.mask),
-                    true,
-                    REPLACE,
-                    scope.clip,
-                ) {
-                    ops.push(Op::Own(d));
+                // What is already drawn under the layer's shape, filtered, shows through it.
+                let area = scope
+                    .mask_bounds
+                    .map(|b| Self::screen_rect(cx, &b))
+                    .and_then(|r| Some((r, filters::pass_rect(r, vp, scale, size)?)));
+                if let Some((area, rect)) = area {
+                    self.flush(enc, cx, depth, &mut ops, &mut cleared, clear, None);
+                    let filtered = self.fx.run(
+                        device,
+                        enc,
+                        &surfaces.levels[depth].view,
+                        size,
+                        scratch,
+                        &scope.backdrop,
+                        px,
+                        rect,
+                        true,
+                    );
+                    if let Some(d) = self.texture_draw(
+                        device,
+                        cx,
+                        &filtered,
+                        Some(&scope.mask),
+                        true,
+                        REPLACE,
+                        scope.clip,
+                        1.0,
+                        area,
+                    ) {
+                        ops.push(Op::Own(d));
+                    }
+                    self.flush(enc, cx, depth, &mut ops, &mut cleared, clear, None);
                 }
-                self.flush(enc, cx, depth, &mut ops, &mut cleared, clear, None);
             }
             if scope.filters.is_empty() {
                 // Backdrop only: the layer draws in place.
@@ -1172,25 +1196,37 @@ impl CanvasRenderer {
                 continue;
             }
             let end = Self::scope_end(items, i);
-            self.level(device, enc, cx, depth + 1, i + 1..end, [0.0; 4], None);
-            let filtered = self.fx.run(
-                device,
-                enc,
-                &surfaces.levels[depth + 1].view,
-                scratch,
-                &scope.filters,
-                px,
-            );
-            if let Some(d) = self.texture_draw(
-                device,
-                cx,
-                &filtered,
-                None,
-                false,
-                blend_key(scope.blend),
-                scope.clip,
-            ) {
-                ops.push(Op::Own(d));
+            // The layer's own passes cover its bounds plus the filter reach, no more.
+            let area = scope
+                .bounds
+                .map(|b| Self::screen_rect(cx, &b))
+                .and_then(|r| Some((r, filters::pass_rect(r, vp, scale, size)?)));
+            if let Some((area, rect)) = area {
+                self.level(device, enc, cx, depth + 1, i + 1..end, [0.0; 4], None);
+                let filtered = self.fx.run(
+                    device,
+                    enc,
+                    &surfaces.levels[depth + 1].view,
+                    size,
+                    scratch,
+                    &scope.filters,
+                    px,
+                    rect,
+                    false,
+                );
+                if let Some(d) = self.texture_draw(
+                    device,
+                    cx,
+                    &filtered,
+                    None,
+                    false,
+                    blend_key(scope.blend),
+                    scope.clip,
+                    scope.opacity,
+                    area,
+                ) {
+                    ops.push(Op::Own(d));
+                }
             }
             self.flush(enc, cx, depth, &mut ops, &mut cleared, clear, None);
             i = end + 1;

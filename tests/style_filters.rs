@@ -273,3 +273,135 @@ fn layer_filters_and_drop_shadows_share_one_filter() {
     );
     assert!(!css.contains_key("boxShadow"));
 }
+
+/// A black page with a 60x60 white square at (20, 20), and `setup` applied to the square.
+fn dim_square(setup: impl FnOnce(&mut Style)) -> Document {
+    let mut doc = Document::default();
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(0.0, 0.0, 100.0, 100.0),
+        |s| s.fills = vec![Paint::solid(Color::BLACK)],
+    );
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(20.0, 20.0, 60.0, 60.0),
+        |s| {
+            s.fills = vec![Paint::solid(Color::WHITE)];
+            setup(s);
+        },
+    );
+    doc
+}
+
+#[test]
+fn opacity_applies_after_the_filters() {
+    let Some(_) = gpu() else { return };
+    // CSS: brightness(50%) turns white into 50% gray, then 50% opacity over black gives 25%.
+    let doc = dim_square(|s| {
+        s.opacity = 0.5;
+        s.filters = vec![flt(FilterKind::Brightness, 50.0)];
+    });
+    let p = render("opacity-brightness.png", &doc).at(50.0, 50.0);
+    assert!((60..=68).contains(&p[0]), "{p:?}");
+    // Invert then 50% opacity: a white layer inverts to black, over black stays black; over a
+    // white page it must come out mid gray, not the baked-then-inverted value.
+    let mut doc = page();
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(60.0, 60.0, 80.0, 80.0),
+        |s| {
+            s.fills = vec![Paint::solid(Color::WHITE)];
+            s.opacity = 0.5;
+            s.filters = vec![flt(FilterKind::Invert, 100.0)];
+        },
+    );
+    let p = render("opacity-invert.png", &doc).at(100.0, 100.0);
+    assert!((120..=135).contains(&p[0]), "{p:?}");
+}
+
+#[test]
+fn a_filtered_frames_opacity_covers_overlapping_children_once() {
+    let Some(_) = gpu() else { return };
+    let mut doc = Document::default();
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(0.0, 0.0, 200.0, 200.0),
+        |s| s.fills = vec![Paint::solid(Color::BLACK)],
+    );
+    let f = add(
+        &mut doc,
+        NodeKind::Frame { clip: false },
+        Rect::new(20.0, 20.0, 120.0, 120.0),
+        |s| {
+            s.opacity = 0.5;
+            s.filters = vec![flt(FilterKind::Brightness, 100.0)];
+        },
+    );
+    for r in [
+        Rect::new(0.0, 0.0, 80.0, 80.0),
+        Rect::new(20.0, 20.0, 80.0, 80.0),
+    ] {
+        let id = doc.alloc_id();
+        let mut child = Node::new(id, NodeKind::Rect, r);
+        child.style.fills = vec![Paint::solid(Color::WHITE)];
+        child.parent = Some(f);
+        doc.nodes.insert(id, child);
+        doc.nodes.get_mut(&f).unwrap().children.push(id);
+    }
+    let s = render("opacity-group.png", &doc);
+    // Where the two children overlap the frame still shows one 50% layer, not 75%.
+    let one = s.at(30.0, 30.0)[0];
+    let both = s.at(60.0, 60.0)[0];
+    assert!((120..=135).contains(&one), "{one}");
+    assert!((120..=135).contains(&both), "{both}");
+}
+
+#[test]
+fn a_blurred_layer_gets_a_pass_no_larger_than_its_bounds_plus_reach() {
+    use sketch_rs::render::filters::{self, pass_rect};
+    use sketch_rs::render::scene::{ItemScope, SceneCache};
+    let mut doc = Document::default();
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(0.0, 0.0, 1600.0, 1000.0),
+        |s| s.fills = vec![Paint::solid(Color::WHITE)],
+    );
+    add(
+        &mut doc,
+        NodeKind::Rect,
+        Rect::new(700.0, 400.0, 20.0, 20.0),
+        |s| {
+            s.fills = vec![Paint::solid(Color::BLACK)];
+            s.filters = vec![flt(FilterKind::Blur, 8.0)];
+        },
+    );
+    let items = SceneCache::default().items(&doc, None, 1.0, None);
+    let scope = items
+        .iter()
+        .find_map(|i| match &i.scope {
+            ItemScope::Begin(s) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("the blurred layer is a scope");
+    let reach = filters::reach(&scope.filters);
+    assert_eq!(reach, 12.0);
+    let b = scope.bounds.expect("bounds");
+    assert!(
+        (b.w - 44.0).abs() < 1.0 && (b.h - 44.0).abs() < 1.0,
+        "{b:?}"
+    );
+    // At 2x device scale in a 1600x1000 viewport the pass is the bounds plus a px of margin.
+    let vp = Rect::new(0.0, 0.0, 1600.0, 1000.0);
+    let r = pass_rect(b, vp, 2.0, [3200, 2000]).expect("on screen");
+    assert!(r[2] <= 44 * 2 + 4 && r[3] <= 44 * 2 + 4, "{r:?}");
+    assert!(r[2] * r[3] < 3200 * 2000 / 100, "{r:?}");
+    // Off screen or past the viewport: no pass at all.
+    assert!(pass_rect(Rect::new(2000.0, 0.0, 40.0, 40.0), vp, 2.0, [3200, 2000]).is_none());
+    let clipped = pass_rect(Rect::new(1590.0, 990.0, 40.0, 40.0), vp, 2.0, [3200, 2000]).unwrap();
+    assert!(clipped[0] + clipped[2] <= 3200 && clipped[1] + clipped[3] <= 2000);
+}
