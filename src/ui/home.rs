@@ -30,7 +30,6 @@ pub struct HomeView {
     pub actions: Vec<HomeAction>,
     /// "Now" for relative timestamps (unix ms); fixed in screenshots.
     pub now_ms: u64,
-    pub root: PathBuf,
     thumbs: HashMap<PathBuf, (Option<SystemTime>, egui::TextureHandle)>,
 }
 
@@ -40,7 +39,6 @@ const THUMB_H: f32 = 148.0;
 impl HomeView {
     /// Re-read the project list and trash from the store (keeps cached thumbnails).
     pub fn refresh(&mut self, store: &crate::project::Store, now_ms: u64) {
-        self.root = store.root.clone();
         self.entries = store.list();
         self.trash = store.list_trash();
         self.now_ms = now_ms;
@@ -123,15 +121,6 @@ pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool) {
             ) {
                 hv.show_trash = true;
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(hv.root.display().to_string())
-                        .size(theme::SECONDARY - 1.0)
-                        .color(p.secondary),
-                )
-                .on_hover_text("Projects folder");
-            });
         });
     egui::Panel::top("home-toolbar")
         .exact_size(theme::TOOLBAR_H + 8.0)
