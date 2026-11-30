@@ -109,6 +109,15 @@ pub struct Style {
     /// Hand-drawn (rough.js style) rendering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rough: Option<super::rough::Rough>,
+    /// Per-side stroke widths (top, right, bottom, left) for boxes, as CSS `border-*-width`.
+    /// When set, they replace `stroke_width` and the stroke is drawn inside the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_sides: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<super::Outline>,
+    /// Shadows in CSS order: the first is drawn on top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadows: Vec<super::Shadow>,
 }
 
 fn is_default<T: Default + PartialEq>(t: &T) -> bool {
@@ -130,6 +139,9 @@ impl Default for Style {
             opacity: 1.0,
             blend: BlendMode::Normal,
             rough: None,
+            stroke_sides: None,
+            outline: None,
+            shadows: Vec::new(),
         }
     }
 }

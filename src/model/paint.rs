@@ -229,6 +229,67 @@ impl BlendMode {
     }
 }
 
+/// Line style for outlines (and CSS `border-style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// CSS `outline`: a line around the layer's box, outside the layout. `offset` moves it
+/// away from (positive) or into (negative) the box edge.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outline {
+    pub color: Color,
+    pub width: f64,
+    pub offset: f64,
+    pub style: LineStyle,
+    pub visible: bool,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Outline {
+            color: Color::rgb(0x00, 0x00, 0x00),
+            width: 1.0,
+            offset: 0.0,
+            style: LineStyle::Solid,
+            visible: true,
+        }
+    }
+}
+
+/// One CSS `box-shadow`: outer by default, an inner shadow when `inset`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shadow {
+    pub inset: bool,
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub spread: f64,
+    pub color: Color,
+    pub visible: bool,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Shadow {
+            inset: false,
+            x: 0.0,
+            y: 4.0,
+            blur: 8.0,
+            spread: 0.0,
+            color: Color::rgba(0, 0, 0, 0x40),
+            visible: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StrokeAlign {
