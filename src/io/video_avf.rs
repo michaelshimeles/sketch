@@ -44,7 +44,7 @@ fn num(n: i64) -> Retained<AnyObject> {
 
 impl Encoder {
     /// Start a file of `w` x `h` pixels (both even) at `path`, replacing any existing file.
-    pub fn create(path: &Path, w: u32, h: u32) -> Result<Self, String> {
+    pub fn create(path: &Path, w: u32, h: u32, fps: u32) -> Result<Self, String> {
         let _ = std::fs::remove_file(path);
         let path_s = path.to_str().ok_or("non-UTF-8 path")?;
         unsafe {
@@ -53,7 +53,8 @@ impl Encoder {
             let writer =
                 AVAssetWriter::initWithURL_fileType_error(AVAssetWriter::alloc(), &url, file_type)
                     .map_err(|e| e.localizedDescription().to_string())?;
-            let bitrate = ((w as f64 * h as f64 * 30.0 * 0.12) as i64).clamp(2_000_000, 80_000_000);
+            let bitrate =
+                ((w as f64 * h as f64 * fps as f64 * 0.12) as i64).clamp(2_000_000, 80_000_000);
             let compression = dict(&[("AverageBitRate", num(bitrate))]);
             let settings = dict(&[
                 (

@@ -288,5 +288,5 @@ Acceptance:
 | WP3 Guides | `agent/style-guides` | not started |
 | WP4 Other styles | `agent/style-other` | done (d5be203) |
 | WP5 Panel polish | `agent/style-polish` | not started |
-| WP6 Video follow-ups | `agent/video-followups` | not started |
+| WP6 Video follow-ups | `agent/video-followups` | done (6f99c8d) |
 | WP7 Ship | `agent/inspector-layout` | waiting on WP1–WP6 |
