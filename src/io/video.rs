@@ -7,16 +7,25 @@
 //!
 //! Frame size: the layer's draw bounds can change mid-recording (an agent resizes it, a shadow
 //! grows), and an H.264 file has one fixed size. The worker therefore spools each frame to a
-//! temporary PNG together with its bounds, and Stop re-encodes: the video is the union of every
+//! temporary file together with its bounds, and Stop re-encodes: the video is the union of every
 //! frame's draw bounds at the capture scale, padded to even numbers, with each frame placed at
 //! its own offset on a white canvas. Nothing is scaled to match the first frame. Stop itself
 //! returns at once; the re-encode runs on a background thread (see [`Finishing`]).
+//!
+//! Spool format: one append-only file. Each frame is stored as the byte-wise XOR against the
+//! previous frame (a full frame when the size changed) and deflated at the fastest level with
+//! `miniz_oxide`, which the app already uses. The XOR is lossless and turns the unchanged
+//! pixels of consecutive frames into runs of zeros, so a mostly static layer costs a few
+//! hundred bytes a frame where a PNG per frame costs tens of kilobytes. Encoding while
+//! recording was rejected: growing bounds would force a re-encode of everything so far, and the
+//! union canvas is only known at Stop. The spool is read back in order only. Its size shows
+//! beside the timer, and recording stops when free disk drops below [`MIN_FREE_BYTES`].
 
 use crate::geom::Rect;
 use crate::model::{Color, Document, NodeId};
 use crate::render::gpu::Headless;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -42,6 +51,8 @@ pub const MAX_EDGE: f64 = 3840.0;
 pub const FPS_FALLBACKS: [u32; 5] = [30, 20, 15, 10, 5];
 /// The default frame rate.
 pub const DEFAULT_FPS: u32 = 30;
+/// Recording stops when the disk holding the temporary files has less than this free.
+pub const MIN_FREE_BYTES: u64 = 1 << 30;
 /// Frames the worker may hold before the UI thread starts dropping.
 const MAX_IN_FLIGHT: usize = 2;
 /// Consecutive on-time frames before the rate steps back up.
@@ -186,9 +197,58 @@ pub struct VideoUi {
     pub saving: bool,
     /// A finished recording whose save dialog was cancelled, kept until a new one starts.
     pub kept: Option<Kept>,
+    /// Temporary disk the recording uses so far, for the readout beside the timer.
+    pub spool_bytes: u64,
+}
+
+/// How a save dialog's answer settled a kept recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    /// The file moved to the chosen place.
+    Done,
+    /// The dialog was cancelled; the file stays and the section offers it again.
+    Kept,
 }
 
 impl VideoUi {
+    /// Recording began.
+    pub fn start(&mut self) {
+        self.started = Some(Instant::now());
+        self.spool_bytes = 0;
+    }
+    /// Stop pressed (or the cap, a gone layer or low disk): the file is being finished.
+    pub fn stop(&mut self) {
+        self.started = None;
+        self.spool_bytes = 0;
+        self.saving = true;
+    }
+    /// The recording ended without a file to save (a failure or a discard).
+    pub fn abandon(&mut self) {
+        self.started = None;
+        self.spool_bytes = 0;
+        self.saving = false;
+    }
+    /// The background finish is done. On success the file is kept, ready to save.
+    pub fn finished(
+        &mut self,
+        result: Result<PathBuf, String>,
+        name: String,
+    ) -> Result<(), String> {
+        self.saving = false;
+        result.map(|path| self.kept = Some(Kept { path, name }))
+    }
+    /// Apply a save dialog's answer (`None` is a cancel) to the kept recording.
+    pub fn settle(&mut self, out: Option<&std::path::Path>) -> Result<Saved, String> {
+        let Some(kept) = self.kept.as_ref() else {
+            return Err("no recording to save".into());
+        };
+        if save_kept(kept, out)? {
+            self.kept = None;
+            Ok(Saved::Done)
+        } else {
+            Ok(Saved::Kept)
+        }
+    }
     /// Whether the section shows "Save last recording…".
     pub fn offers_save(&self) -> bool {
         self.kept.is_some() && !self.recording() && !self.busy()
@@ -307,6 +367,9 @@ pub struct Recorder {
     tmp: PathBuf,
     last_pts: i64,
     error: Arc<Mutex<Option<String>>>,
+    spool_bytes: Arc<AtomicU64>,
+    tmp_dir: PathBuf,
+    disk_checked: Option<Instant>,
 }
 
 /// Pixel scale and even pixel size for recording `b`: capped at `MAX_EDGE`, rounded up to even
@@ -366,40 +429,164 @@ fn compose(img: image::RgbaImage, size: [u32; 2], offset: [i64; 2]) -> image::Rg
     canvas
 }
 
-/// Temporary PNGs of the frames, deleted on drop.
+/// Free bytes on the disk that holds `path`, where the platform can say.
+pub fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut st = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: `c` is a valid C string and `st` is a writable statvfs.
+        if unsafe { libc::statvfs(c.as_ptr(), st.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: statvfs returned 0, so it filled the struct.
+        let st = unsafe { st.assume_init() };
+        // The field types differ between platforms.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        Some(u64::from(st.f_bavail).saturating_mul(st.f_frsize as u64))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether `free` bytes is too little to keep recording.
+pub fn disk_low(free: Option<u64>) -> bool {
+    free.is_some_and(|f| f < MIN_FREE_BYTES)
+}
+
+/// `12 KB`, `3.4 MB`, `1.2 GB` for the temporary disk use.
+pub fn size_label(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB * KB {
+        format!("{} KB", (b / KB).ceil() as u64)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
+}
+
+/// Where one frame sits in the spool file.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    offset: u64,
+    len: u64,
+    size: [u32; 2],
+    /// Stored as the XOR against the previous frame.
+    delta: bool,
+}
+
+/// Temporary file of the compressed frames, deleted on drop.
 struct Spool {
     dir: PathBuf,
+    file: std::io::BufWriter<std::fs::File>,
+    entries: Vec<Entry>,
     slots: Vec<Slot>,
+    /// The previous frame's pixels, for the delta.
+    prev: Vec<u8>,
+    prev_size: [u32; 2],
+    end: u64,
+    /// Bytes written so far, shared with the UI for the disk readout.
+    bytes: Arc<AtomicU64>,
 }
 
 impl Spool {
-    fn new(dir: PathBuf) -> Result<Self, String> {
+    fn new(dir: PathBuf, bytes: Arc<AtomicU64>) -> Result<Self, String> {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let f = std::fs::File::create(dir.join("frames.bin")).map_err(|e| e.to_string())?;
         Ok(Spool {
             dir,
+            file: std::io::BufWriter::new(f),
+            entries: Vec::new(),
             slots: Vec::new(),
+            prev: Vec::new(),
+            prev_size: [0, 0],
+            end: 0,
+            bytes,
         })
     }
-    fn file(&self, i: usize) -> PathBuf {
-        self.dir.join(format!("{i:06}.png"))
-    }
     fn push(&mut self, img: &image::RgbaImage, slot: Slot) -> Result<(), String> {
-        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-        let f = std::fs::File::create(self.file(self.slots.len())).map_err(|e| e.to_string())?;
-        let enc = PngEncoder::new_with_quality(
-            std::io::BufWriter::new(f),
-            CompressionType::Fast,
-            FilterType::Sub,
-        );
-        img.write_with_encoder(enc).map_err(|e| e.to_string())?;
+        use std::io::Write;
+        let size = [img.width(), img.height()];
+        let delta = self.prev_size == size && self.prev.len() == img.as_raw().len();
+        let packed = if delta {
+            let x: Vec<u8> = img
+                .as_raw()
+                .iter()
+                .zip(&self.prev)
+                .map(|(a, b)| a ^ b)
+                .collect();
+            miniz_oxide::deflate::compress_to_vec(&x, 1)
+        } else {
+            miniz_oxide::deflate::compress_to_vec(img.as_raw(), 1)
+        };
+        self.file.write_all(&packed).map_err(|e| e.to_string())?;
+        self.entries.push(Entry {
+            offset: self.end,
+            len: packed.len() as u64,
+            size,
+            delta,
+        });
+        self.end += packed.len() as u64;
+        self.bytes.store(self.end, Ordering::Relaxed);
+        self.prev.clear();
+        self.prev.extend_from_slice(img.as_raw());
+        self.prev_size = size;
         self.slots.push(slot);
         Ok(())
     }
-    fn load(&self, i: usize) -> Result<image::RgbaImage, String> {
-        image::open(self.file(i))
-            .map(|i| i.to_rgba8())
-            .map_err(|e| e.to_string())
+    fn flush(&mut self) -> Result<(), String> {
+        use std::io::Write;
+        self.file.flush().map_err(|e| e.to_string())
+    }
+    /// Reader over the frames in order. Call [`Self::flush`] first.
+    fn reader(&self) -> Result<SpoolReader<'_>, String> {
+        let file = std::fs::File::open(self.dir.join("frames.bin")).map_err(|e| e.to_string())?;
+        Ok(SpoolReader {
+            file,
+            entries: &self.entries,
+            prev: Vec::new(),
+        })
+    }
+}
+
+/// Reads spooled frames back in order, undoing the delta against the previous one.
+struct SpoolReader<'a> {
+    file: std::fs::File,
+    entries: &'a [Entry],
+    prev: Vec<u8>,
+}
+
+impl SpoolReader<'_> {
+    /// Frame `i`. Frames must be read in order, starting at 0.
+    fn load(&mut self, i: usize) -> Result<image::RgbaImage, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let e = self.entries[i];
+        let mut packed = vec![0u8; e.len as usize];
+        self.file
+            .seek(SeekFrom::Start(e.offset))
+            .and_then(|_| self.file.read_exact(&mut packed))
+            .map_err(|e| e.to_string())?;
+        let want = e.size[0] as usize * e.size[1] as usize * 4;
+        let mut raw = miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, want)
+            .map_err(|e| format!("spool frame {i}: {e:?}"))?;
+        if e.delta {
+            if self.prev.len() != raw.len() {
+                return Err(format!("spool frame {i} has no base frame"));
+            }
+            for (a, b) in raw.iter_mut().zip(&self.prev) {
+                *a ^= b;
+            }
+        }
+        self.prev.clone_from(&raw);
+        image::RgbaImage::from_raw(e.size[0], e.size[1], raw)
+            .ok_or_else(|| format!("spool frame {i} has the wrong size"))
     }
 }
 
@@ -430,7 +617,9 @@ impl Recorder {
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
         let tmp = std::env::temp_dir().join(format!("{stem}.mp4"));
-        let spool = Spool::new(std::env::temp_dir().join(format!("{stem}-frames")))?;
+        let spool_bytes = Arc::new(AtomicU64::new(0));
+        let tmp_dir = std::env::temp_dir();
+        let spool = Spool::new(tmp_dir.join(format!("{stem}-frames")), spool_bytes.clone())?;
         let (tx, rx) = sync_channel(MAX_IN_FLIGHT);
         let in_flight = Arc::new(AtomicUsize::new(0));
         let error = Arc::new(Mutex::new(None));
@@ -460,6 +649,9 @@ impl Recorder {
             tmp,
             last_pts: -1,
             error,
+            spool_bytes,
+            tmp_dir,
+            disk_checked: None,
         })
     }
 
@@ -471,6 +663,23 @@ impl Recorder {
     pub fn next_wake(&self) -> Instant {
         self.started
             + std::time::Duration::from_millis(self.timeline.pacer.next_due_ms().max(0) as u64)
+    }
+
+    /// Bytes of temporary disk the spooled frames use so far.
+    pub fn spool_bytes(&self) -> u64 {
+        self.spool_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Whether free disk has dropped below [`MIN_FREE_BYTES`]. Looks at most once a second.
+    pub fn disk_low(&mut self) -> bool {
+        if self
+            .disk_checked
+            .is_some_and(|t| t.elapsed().as_millis() < 1000)
+        {
+            return false;
+        }
+        self.disk_checked = Some(Instant::now());
+        disk_low(free_bytes(&self.tmp_dir))
     }
 
     /// A failure on the worker thread, if any.
@@ -615,7 +824,7 @@ fn work(
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                return reencode(&spool, path, scale, fps, end_ms);
+                return reencode(&mut spool, path, scale, fps, end_ms);
             }
             Msg::Cancel => return Ok(()),
         }
@@ -625,17 +834,19 @@ fn work(
 
 /// Second pass: lay every spooled frame on the union canvas and encode them.
 fn reencode(
-    spool: &Spool,
+    spool: &mut Spool,
     path: &std::path::Path,
     scale: f64,
     fps: u32,
     end_ms: i64,
 ) -> Result<(), String> {
     let layout = Layout::of(&spool.slots, scale).ok_or("nothing was recorded")?;
+    spool.flush()?;
+    let mut reader = spool.reader()?;
     let mut enc = Encoder::create(path, layout.size[0], layout.size[1], fps)?;
     for (i, slot) in spool.slots.iter().enumerate() {
         let r = (|| {
-            let mut img = spool.load(i)?;
+            let mut img = reader.load(i)?;
             let (px, off) = layout.place(slot.bounds);
             if img.dimensions() != (px[0], px[1]) {
                 // Rendered at another scale (the layer outgrew the render cap).
@@ -1014,6 +1225,198 @@ mod tests {
         assert_eq!(save_kept(&kept, Some(&out)), Ok(true));
         assert_eq!(std::fs::read(&out).unwrap(), b"data");
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 400x300 frame: a gradient, a static noisy patch (like a photo) and a square that
+    /// moves with `t`.
+    fn synthetic(t: u32) -> image::RgbaImage {
+        let mut img = image::RgbaImage::from_fn(400, 300, |x, y| {
+            image::Rgba([(x / 2) as u8, (y / 2) as u8, 200, 255])
+        });
+        for y in 20..120u32 {
+            for x in 20..160u32 {
+                let h = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663);
+                let v = (h >> 7) as u8;
+                img.put_pixel(x, y, image::Rgba([v, v ^ 0x55, v.wrapping_mul(3), 255]));
+            }
+        }
+        let x0 = 200 + (t % 150);
+        for y in 150..190 {
+            for x in x0..x0 + 40 {
+                img.put_pixel(x, y, image::Rgba([255, 0, 0, 255]));
+            }
+        }
+        img
+    }
+
+    fn dir_bytes(dir: &std::path::Path) -> u64 {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().metadata().unwrap().len())
+            .sum()
+    }
+
+    #[test]
+    fn the_spool_round_trips_frames_including_a_size_change() {
+        let dir = std::env::temp_dir().join(format!("sketch-spool-rt-{}", std::process::id()));
+        let bytes = Arc::new(AtomicU64::new(0));
+        let mut spool = Spool::new(dir.clone(), bytes.clone()).unwrap();
+        let slot = |i| Slot {
+            pts_ms: i,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+            },
+        };
+        let frames = [
+            synthetic(0),
+            synthetic(5),
+            image::RgbaImage::from_pixel(30, 20, image::Rgba([1, 2, 3, 4])),
+            synthetic(9),
+        ];
+        for (i, f) in frames.iter().enumerate() {
+            spool.push(f, slot(i as i64)).unwrap();
+        }
+        assert!(bytes.load(Ordering::Relaxed) > 0);
+        spool.flush().unwrap();
+        let mut r = spool.reader().unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            assert_eq!(&r.load(i).unwrap(), f, "frame {i}");
+        }
+        drop(r);
+        drop(spool);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn spooling_600_frames_uses_a_quarter_of_the_png_disk_or_less() {
+        let base = std::env::temp_dir().join(format!("sketch-spool-size-{}", std::process::id()));
+        let png_dir = base.join("png");
+        std::fs::create_dir_all(&png_dir).unwrap();
+        let mut spool = Spool::new(base.join("new"), Arc::new(AtomicU64::new(0))).unwrap();
+        let slot = Slot {
+            pts_ms: 0,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 400.0,
+                h: 300.0,
+            },
+        };
+        for i in 0..600u32 {
+            let img = synthetic(i);
+            // The old spool: one fast PNG per frame.
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+            let f = std::fs::File::create(png_dir.join(format!("{i:06}.png"))).unwrap();
+            let enc = PngEncoder::new_with_quality(
+                std::io::BufWriter::new(f),
+                CompressionType::Fast,
+                FilterType::Sub,
+            );
+            img.write_with_encoder(enc).unwrap();
+            spool.push(&img, slot).unwrap();
+        }
+        spool.flush().unwrap();
+        let png = dir_bytes(&png_dir);
+        let new = dir_bytes(&base.join("new"));
+        eprintln!("spool disk for 600 frames: png {png} bytes, new {new} bytes");
+        assert!(new * 4 <= png, "png {png}, new {new}");
+        drop(spool);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn disk_readouts() {
+        assert!(disk_low(Some(MIN_FREE_BYTES - 1)));
+        assert!(!disk_low(Some(MIN_FREE_BYTES)));
+        assert!(!disk_low(None));
+        assert_eq!(size_label(0), "0 KB");
+        assert_eq!(size_label(1500), "2 KB");
+        assert_eq!(size_label(3 * 1024 * 1024 + 400_000), "3.4 MB");
+        assert_eq!(size_label(5 << 30), "5.0 GB");
+        #[cfg(unix)]
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|b| b > 0));
+    }
+
+    fn temp_file(name: &str, data: &[u8]) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("sketch-flow-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rec.mp4");
+        std::fs::write(&path, data).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn stop_saving_done() {
+        let (dir, path) = temp_file("done", b"mp4");
+        let mut ui = VideoUi::default();
+        ui.start();
+        ui.spool_bytes = 4096;
+        assert!(ui.recording() && !ui.busy());
+        // Stop: the button reads "Saving…" and the temp readout resets.
+        ui.stop();
+        assert!(!ui.recording() && ui.busy() && !ui.offers_save());
+        assert_eq!(ui.spool_bytes, 0);
+        // The background finish has not answered yet.
+        let (done, rx) = std::sync::mpsc::channel();
+        let fin = Finishing { rx };
+        assert!(fin.poll().is_none() && ui.busy());
+        done.send(Ok(path.clone())).unwrap();
+        let r = fin.poll().unwrap();
+        assert!(ui.finished(r, "Card".into()).is_ok());
+        // The dialog opens with the file kept; a destination moves it.
+        assert!(!ui.busy() && ui.kept.is_some());
+        let out = dir.join("out.mp4");
+        assert_eq!(ui.settle(Some(&out)), Ok(Saved::Done));
+        assert!(ui.kept.is_none() && !ui.offers_save());
+        assert_eq!(std::fs::read(&out).unwrap(), b"mp4");
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stop_cancel_keeps_the_recording() {
+        let (dir, path) = temp_file("cancel", b"mp4");
+        let mut ui = VideoUi::default();
+        ui.start();
+        ui.stop();
+        assert!(ui.finished(Ok(path.clone()), "Card".into()).is_ok());
+        // Cancel the dialog: the file and the button stay.
+        assert_eq!(ui.settle(None), Ok(Saved::Kept));
+        assert!(path.exists() && ui.offers_save());
+        // "Save last recording…" asks again and a destination now succeeds.
+        let out = dir.join("later.mp4");
+        assert_eq!(ui.settle(Some(&out)), Ok(Saved::Done));
+        assert!(out.exists() && !ui.offers_save());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_finish_leaves_nothing_to_save() {
+        let mut ui = VideoUi::default();
+        ui.start();
+        ui.stop();
+        assert!(ui.finished(Err("boom".into()), "Card".into()).is_err());
+        assert!(!ui.busy() && ui.kept.is_none() && !ui.offers_save());
+        assert!(ui.settle(None).is_err());
+    }
+
+    #[test]
+    fn a_failed_copy_keeps_the_file() {
+        let (dir, path) = temp_file("copyfail", b"mp4");
+        let mut ui = VideoUi {
+            kept: Some(Kept {
+                path: path.clone(),
+                name: "Card".into(),
+            }),
+            ..VideoUi::default()
+        };
+        let bad = dir.join("no-such-dir").join("out.mp4");
+        assert!(ui.settle(Some(&bad)).is_err());
+        assert!(path.exists() && ui.offers_save());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

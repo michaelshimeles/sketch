@@ -54,7 +54,11 @@ pub fn video_section(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     let text = if saving {
         "Saving…".to_string()
     } else if recording {
-        format!("Stop  {}", video::clock(st.video.elapsed_ms()))
+        format!(
+            "Stop  {}  ·  {} temp",
+            video::clock(st.video.elapsed_ms()),
+            video::size_label(st.video.spool_bytes)
+        )
     } else {
         "Record".to_string()
     };

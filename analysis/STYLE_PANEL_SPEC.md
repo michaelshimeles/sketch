@@ -394,10 +394,10 @@ video parts of `src/app.rs`.
   keep in tests that drive the save state machine without the dialog.
 
 Acceptance:
-- [ ] Recording 600 frames of a 400×300 layer uses at most a quarter of
+- [x] Recording 600 frames of a 400×300 layer uses at most a quarter of
   the temporary disk the PNG spool used (test measures both).
-- [ ] The union-of-bounds tests still pass.
-- [ ] Save-state tests cover saving, done, cancel and keep.
+- [x] The union-of-bounds tests still pass.
+- [x] Save-state tests cover saving, done, cancel and keep.
 
 ### FX6. Integrate (lead)
 
@@ -431,5 +431,5 @@ owner.
 | FX2 Shadows | `agent/fix-shadows` | done (b618407) |
 | FX3 Filters | `agent/fix-filters` | done (264d763) |
 | FX4 Guides | `agent/fix-guides` | done (722772a) |
-| FX5 Video | `agent/fix-video` | in progress |
+| FX5 Video | `agent/fix-video` | done (630eafe) |
 | FX6 Integrate | `agent/inspector-layout` | waiting |
