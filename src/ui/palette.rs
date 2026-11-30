@@ -191,7 +191,6 @@ pub fn run(ed: &mut Editor, st: &mut UiState, cmd: Command) {
         }
         Command::ToggleLibrary => {
             st.show_library = !st.show_library;
-            st.show_comments = false;
         }
     }
 }

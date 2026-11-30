@@ -644,3 +644,21 @@ fn clicking_empty_canvas_asks_for_page_styles_but_a_marquee_does_not() {
     drag(&mut e, (100.0, 100.0), (300.0, 300.0), 1000.0);
     assert!(!e.page_clicked);
 }
+
+#[test]
+fn generate_tool_leaves_a_placeholder_box_and_asks_for_a_prompt() {
+    let mut e = ed();
+    e.run(shortcuts::Action::Tool(Tool::Generate));
+    down(&mut e, 200.0, 150.0, 0.0);
+    up(&mut e, 200.0, 150.0, 40.0);
+    let id = e.selection[0];
+    let n = e.doc.get(id).unwrap();
+    assert_eq!(n.name, "Generated image");
+    assert!(matches!(n.kind, NodeKind::Rect));
+    assert_eq!((n.rect.w, n.rect.h), (256.0, 256.0));
+    assert_eq!(e.tool, Tool::Select);
+    assert!(e.ui_events.contains(&commands::UiEvent::GeneratePrompt(id)));
+
+    e.undo();
+    assert!(e.doc.get(id).is_none());
+}

@@ -204,9 +204,10 @@ their layer when it moves. Hover a pin to preview the thread; click it to read i
 react, attach files (copied into the project's `attachments/` folder), resolve or reopen it,
 or delete it. A reply you leave unsent is still there when you reopen the thread. Type `@` to
 mention someone who has commented in the project, or `@agent` for any agent; arrow keys and
-Return pick a name. Shift+C hides or shows the pins. The Comments tab in the left sidebar
-lists open, resolved or all threads; clicking one jumps to its pin. Your name comes from your
-macOS account the first time you comment; Rename at the bottom of the Comments tab changes it.
+Return pick a name. Shift+C hides or shows the pins. The Comments view (Agent tab in the
+inspector, then Comments) lists open, resolved or all threads; clicking one jumps to its pin.
+Your name comes from your macOS account the first time you comment; Rename at the bottom of
+the Comments view changes it.
 
 Agents work through the same threads. `list_comment_threads` finds open feedback
 (`mentionedUserId: "agent"` narrows it to threads that say @agent), `get_comment_thread`
@@ -217,10 +218,10 @@ comment under their own name.
 
 ### Deliver mentions to a running agent
 
-The Comments tab decides when comments for agents go out. **When I send** (the default) keeps
+The Comments view decides when comments for agents go out. **When I send** (the default) keeps
 them: leave comments on as many frames as you like, then press Send on the bar at the top of
 the canvas, and the agent gets them all in one message. Held comments show "Not sent" in the
-Comments tab, and nothing is lost if you quit first. If you tell the agent in chat to look
+Comments view, and nothing is lost if you quit first. If you tell the agent in chat to look
 instead, a thread stops waiting as soon as the agent reads, answers, reacts to or resolves
 it. **Right away** sends each comment as you post it. In either mode, a reply in a thread that
 already has an agent in it goes to that agent without a new @, so you can go back and forth
@@ -258,7 +259,7 @@ claude --dangerously-load-development-channels server:sketch-mentions
 
 Claude Code asks you to confirm the custom development channel. If Sketch uses a custom port, set `SKETCH_RS_MCP_PORT` to the same value when starting Sketch and Claude Code.
 
-Post a new comment or reply containing `@Claude Code` or `@agent` (and press Send, unless the Comments tab is set to Right away). Each addressed session receives the project, thread and message IDs and can read the feedback and reply in Sketch. Comments sent together arrive as one message that lists every thread. You can mention Claude Code before its first reply. Opening a saved project or posting a reply through MCP sends no event. Comments posted while the channel is offline are still available through `list_comment_threads`.
+Post a new comment or reply containing `@Claude Code` or `@agent` (and press Send, unless the Comments view is set to Right away). Each addressed session receives the project, thread and message IDs and can read the feedback and reply in Sketch. Comments sent together arrive as one message that lists every thread. You can mention Claude Code before its first reply. Opening a saved project or posting a reply through MCP sends no event. Comments posted while the channel is offline are still available through `list_comment_threads`.
 
 Claude documents the startup flag and organization settings in its [channels reference](https://code.claude.com/docs/en/channels-reference).
 
@@ -331,6 +332,7 @@ select, Shift-click to add, double-click to rename, and use 👁 / 🔒 to hide 
 | K | Laser pointer | ⌥⇧U S I E | Union, subtract, intersect, exclude |
 | C | Comment | ⇧C | Show / hide comments |
 | E / 0 | Eraser | ⌘E | Flatten |
+| G | Generate image (box and prompt only; no image model yet) | | |
 | 9, ⌘⇧K | Place image | ⌘B / ⌘I / ⌘U / ⌘⇧X | Bold, italic, underline, strikethrough |
 | Enter / ⇧Enter | Edit (text, path) / select parent | ⌘⌥H | Hand-drawn style |
 | Tab / ⇧Tab | Next / previous sibling | ⇧H / ⇧V | Flip |

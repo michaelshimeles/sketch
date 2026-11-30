@@ -40,8 +40,6 @@ pub struct UiState {
     pub library: library::LibraryUi,
     /// Left sidebar shows the library instead of the layers.
     pub show_library: bool,
-    /// Left sidebar shows the comment threads instead of the layers.
-    pub show_comments: bool,
     pub comments: comments::CommentsUi,
     pub palette: palette::PaletteUi,
     pub preview: bool,
@@ -135,7 +133,6 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
                 if let Some(n) = ed.doc.get(id) {
                     st.renaming = Some((id, n.name.clone()));
                     st.show_library = false;
-                    st.show_comments = false;
                     st.workspace.show_layers();
                 }
             }
@@ -151,6 +148,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
                 };
             }
             UiEvent::Comment { node, world } => st.comments.start(ed, node, world),
+            UiEvent::GeneratePrompt(id) => st.workspace.ask_prompt(id),
         }
     }
     if st.preview {
@@ -160,6 +158,7 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
     }
     let canvas = workspace::panels(ui, ed, st);
     workspace::floating(ui.ctx(), ed, st, canvas);
+    workspace::generate_prompt(ui.ctx(), ed, st, canvas);
     comments::canvas(ui.ctx(), ed, &mut st.comments, canvas);
     workspace::toolbar(ui.ctx(), ed, st, canvas);
     status(ui.ctx(), ed, canvas);
@@ -228,13 +227,9 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     let p = theme::pal(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = if compact { 4.0 } else { 8.0 };
-        // 0 layers, 1 library, 2 comments.
-        let tab = if st.show_comments {
-            2
-        } else {
-            usize::from(st.show_library)
-        };
-        for (i, label) in ["Layers", "Library", "Comments"].into_iter().enumerate() {
+        // 0 layers, 1 library. Comments live in the inspector's Agent tab.
+        let tab = usize::from(st.show_library);
+        for (i, label) in ["Layers", "Library"].into_iter().enumerate() {
             let on = tab == i;
             let r = ui.add(
                 egui::Label::new(
@@ -250,10 +245,9 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
             );
             if r.clicked() {
                 st.show_library = i == 1;
-                st.show_comments = i == 2;
             }
         }
-        if st.show_library || st.show_comments {
+        if st.show_library {
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -278,10 +272,6 @@ fn layers(ui: &mut Ui, ed: &mut Editor, st: &mut UiState, compact: bool) {
     ui.add_space(2.0);
     if st.show_library {
         library::panel(ui, ed, st);
-        return;
-    }
-    if st.show_comments {
-        comments::panel(ui, ed, &mut st.comments);
         return;
     }
     let filter = (!query.is_empty()).then(|| {
@@ -420,6 +410,100 @@ pub fn drop_layer(ed: &mut Editor, id: NodeId, d: LayerDrop) {
     ed.selection = vec![id];
 }
 
+/// The most shapes a layer glyph traces before it falls back to the type icon.
+const GLYPH_SHAPES: usize = 48;
+
+/// Vector layers draw their own outline as the layer glyph, as Figma does: a pen path, or an
+/// imported SVG (a frame that doesn't clip, without auto layout, holding only vector shapes
+/// and at least one path). Returns the shapes to trace, or None to use the type icon.
+fn vector_glyph_shapes(ed: &Editor, n: &crate::model::Node) -> Option<Vec<NodeId>> {
+    match &n.kind {
+        NodeKind::Path { .. } => return Some(vec![n.id]),
+        NodeKind::Frame { clip: false } if n.layout.is_none() && !n.children.is_empty() => {}
+        _ => return None,
+    }
+    let mut shapes = Vec::new();
+    let mut stack = n.children.clone();
+    let mut path = false;
+    while let Some(id) = stack.pop() {
+        let c = ed.doc.get(id)?;
+        match &c.kind {
+            NodeKind::Group => stack.extend(c.children.iter().copied()),
+            NodeKind::Frame { .. } if c.layout.is_none() => {
+                stack.extend(c.children.iter().copied())
+            }
+            NodeKind::Path { .. } => {
+                path = true;
+                shapes.push(id);
+            }
+            NodeKind::Rect
+            | NodeKind::Ellipse
+            | NodeKind::Polygon { .. }
+            | NodeKind::Star { .. }
+            | NodeKind::Line { .. }
+            | NodeKind::Stroke { .. } => shapes.push(id),
+            _ => return None,
+        }
+        if shapes.len() + stack.len() > GLYPH_SHAPES {
+            return None;
+        }
+    }
+    path.then_some(shapes)
+}
+
+/// Trace a vector layer's outline into the glyph square. Returns false when the layer isn't a
+/// vector graphic, or its outline can't be drawn, so the caller paints the type icon.
+fn paint_vector_glyph(
+    painter: &egui::Painter,
+    glyph: egui::Rect,
+    ed: &Editor,
+    n: &crate::model::Node,
+    color: Color32,
+) -> bool {
+    let Some(ids) = vector_glyph_shapes(ed, n) else {
+        return false;
+    };
+    let shapes: Vec<_> = ids
+        .iter()
+        .filter_map(|id| {
+            let node = ed.doc.get(*id)?;
+            let wr = ed.doc.world_rect(*id)?;
+            Some((crate::render::draw::shape_path(node, wr)?, wr))
+        })
+        .collect();
+    let Some(bounds) =
+        crate::geom::Rect::union_all(&shapes.iter().map(|s| s.1).collect::<Vec<_>>())
+    else {
+        return false;
+    };
+    let span = bounds.w.max(bounds.h);
+    if span <= 0.0 {
+        return false;
+    }
+    // Leave room for the stroke so the outline isn't clipped at the glyph's edge.
+    let scale = f64::from(glyph.width() - 2.0) / span;
+    let center = bounds.center();
+    let at = |p: crate::geom::V2| {
+        glyph.center()
+            + egui::vec2(
+                ((p.x - center.x) * scale) as f32,
+                ((p.y - center.y) * scale) as f32,
+            )
+    };
+    let stroke = egui::Stroke::new(1.25, color);
+    for (path, _) in &shapes {
+        for poly in path.flatten(0.35 / scale) {
+            let pts: Vec<_> = poly.pts.iter().map(|p| at(*p)).collect();
+            painter.add(if poly.closed {
+                egui::Shape::closed_line(pts, stroke)
+            } else {
+                egui::Shape::line(pts, stroke)
+            });
+        }
+    }
+    true
+}
+
 fn node_icon(ed: &Editor, n: &crate::model::Node) -> Icon {
     use crate::model::{Direction, Head, Paint};
 
@@ -466,7 +550,7 @@ fn node_icon(ed: &Editor, n: &crate::model::Node) -> Icon {
             match &n.layout {
                 Some(layout) if layout.direction == Direction::Horizontal => Icon::LayoutRow,
                 Some(_) => Icon::LayoutColumn,
-                None if !clip => Icon::Stack,
+                None if !clip => Icon::Section,
                 None => Icon::Frame,
             }
         }
@@ -574,12 +658,10 @@ fn layer_row(
             }
         }
     }
-    theme::paint_icon(
-        ui.painter(),
-        sq(glyph_left, theme::ROW_GLYPH),
-        node_icon(ed, &n),
-        fg2,
-    );
+    let glyph = sq(glyph_left, theme::ROW_GLYPH);
+    if !paint_vector_glyph(ui.painter(), glyph, ed, &n, fg2) {
+        theme::paint_icon(ui.painter(), glyph, node_icon(ed, &n), fg2);
+    }
     let x = glyph_left + theme::ROW_GLYPH + theme::ICON_GAP;
 
     // Trailing eye / lock buttons: always shown when hidden or locked, otherwise on hover.
@@ -736,6 +818,7 @@ fn tool_icon(t: Tool) -> Icon {
         Tool::Pencil => Icon::Pencil,
         Tool::Eraser => Icon::Eraser,
         Tool::Comment => Icon::Comment,
+        Tool::Generate => Icon::ImageAi,
     }
 }
 
@@ -855,5 +938,53 @@ mod layer_icon_tests {
             fill_rule: Default::default(),
         };
         assert_eq!(node_icon(&ed, &layer), Icon::VectorPath);
+    }
+
+    #[test]
+    fn imported_svgs_and_paths_trace_their_shape_but_sections_keep_the_icon() {
+        use crate::model::{PathPoint, SubPath};
+        let mut ed = Editor::default();
+        let path = || NodeKind::Path {
+            subpaths: vec![SubPath {
+                points: [(0.0, 0.0), (10.0, 0.0), (5.0, 8.0)]
+                    .map(|(x, y)| PathPoint::corner(crate::geom::v2(x, y)))
+                    .to_vec(),
+                closed: true,
+            }],
+            fill_rule: Default::default(),
+        };
+        let r = Rect::new(0.0, 0.0, 24.0, 24.0);
+        ed.begin("Build");
+        let (svg, section, auto) = {
+            let mut tx = ed.tx();
+            let mut add = |kind: NodeKind, parent: Option<NodeId>, layout: bool| {
+                let id = tx.alloc_id();
+                let mut n = Node::new(id, kind, r);
+                n.layout = layout.then(AutoLayout::default);
+                tx.insert(n, parent, None)
+            };
+            let svg = add(NodeKind::Frame { clip: false }, None, false);
+            add(path(), Some(svg), false);
+            add(NodeKind::Ellipse, Some(svg), false);
+            // A section of plain boxes has no path, so it isn't an imported graphic.
+            let section = add(NodeKind::Frame { clip: false }, None, false);
+            add(NodeKind::Rect, Some(section), false);
+            add(NodeKind::Ellipse, Some(section), false);
+            let auto = add(NodeKind::Frame { clip: false }, None, true);
+            add(path(), Some(auto), false);
+            (svg, section, auto)
+        };
+        ed.commit();
+        let shapes = |id| vector_glyph_shapes(&ed, ed.doc.get(id).unwrap());
+
+        // An imported SVG traces both of its shapes.
+        assert_eq!(shapes(svg).map(|s| s.len()), Some(2));
+        // A pen path traces itself.
+        let p = ed.doc.get(svg).unwrap().children[0];
+        assert_eq!(shapes(p), Some(vec![p]));
+        // A section of plain boxes, or an auto layout frame, keeps its type icon.
+        assert_eq!(shapes(section), None);
+        assert_eq!(shapes(auto), None);
+        assert_eq!(node_icon(&ed, ed.doc.get(section).unwrap()), Icon::Section);
     }
 }

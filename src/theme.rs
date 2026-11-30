@@ -328,7 +328,8 @@ pub enum Icon {
     VectorPath,
     LayoutRow,
     LayoutColumn,
-    Stack,
+    /// A frame that doesn't clip its content, used as a section.
+    Section,
     Divider,
     Connector,
     Pointer,
@@ -340,6 +341,7 @@ pub enum Icon {
     Text,
     Pencil,
     Eraser,
+    ImageAi,
     Ink,
     Eye,
     EyeSlash,
@@ -428,7 +430,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         | Icon::VectorPath
         | Icon::LayoutRow
         | Icon::LayoutColumn
-        | Icon::Stack
+        | Icon::Section
         | Icon::Divider
         | Icon::Diamond
         | Icon::Polygon
@@ -441,6 +443,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         | Icon::Pointer
         | Icon::Pencil
         | Icon::Eraser
+        | Icon::ImageAi
         | Icon::Eye
         | Icon::EyeSlash
         | Icon::ChevronUp

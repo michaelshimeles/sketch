@@ -18,7 +18,7 @@ const CONTROL_H: f32 = theme::CONTROL_HEIGHT;
 const FLOAT_INSET: f32 = 10.0;
 const TAB_W: f32 = 184.0;
 const TAB_H: f32 = 28.0;
-const PRIMARY_TOOLS: [Tool; 7] = [
+const PRIMARY_TOOLS: [Tool; 9] = [
     Tool::Select,
     Tool::Pen,
     Tool::Hand,
@@ -26,7 +26,15 @@ const PRIMARY_TOOLS: [Tool; 7] = [
     Tool::Rect,
     Tool::Text,
     Tool::Comment,
+    Tool::Eraser,
+    Tool::Generate,
 ];
+/// The dock keeps these when the canvas is too narrow for every primary tool; the rest move
+/// into More.
+const NARROW_TOOLS: [Tool; 4] = [Tool::Select, Tool::Pen, Tool::Hand, Tool::Frame];
+/// Width the dock needs to show every primary tool.
+const DOCK_ROOM: f32 = 480.0;
+const PROMPT_W: f32 = 288.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum LeftTab {
@@ -43,10 +51,28 @@ enum RightTab {
     Style,
 }
 
+/// What the inspector's Agent tab shows: agent conversations, or every comment thread with
+/// the comment settings.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum AgentView {
+    #[default]
+    Chat,
+    Comments,
+}
+
+/// The prompt for an image box drawn with the Generate tool.
+struct GenerateDraft {
+    node: crate::model::NodeId,
+    prompt: String,
+    focus: bool,
+}
+
 #[derive(Default)]
 pub struct WorkspaceUi {
     left_tab: LeftTab,
     right_tab: RightTab,
+    agent_view: AgentView,
+    generate: Option<GenerateDraft>,
     /// Both sidebars are hidden (⌘\). The inspector then floats over the canvas while
     /// something is selected.
     pub collapsed: bool,
@@ -60,6 +86,21 @@ impl WorkspaceUi {
         self.left_tab = LeftTab::Design;
         self.collapsed = false;
         self.search.clear();
+    }
+
+    /// Open the comment threads and their settings: the inspector's Agent tab, Comments view.
+    pub fn show_comments(&mut self) {
+        self.right_tab = RightTab::Agent;
+        self.agent_view = AgentView::Comments;
+        self.collapsed = false;
+    }
+
+    pub(super) fn ask_prompt(&mut self, node: crate::model::NodeId) {
+        self.generate = Some(GenerateDraft {
+            node,
+            prompt: String::new(),
+            focus: true,
+        });
     }
 }
 
@@ -610,8 +651,107 @@ fn right_sidebar(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     horizontal_rule(ui);
     ui.add_space(theme::SECTION_GAP);
     match st.workspace.right_tab {
-        RightTab::Agent => comments::agent_panel(ui, ed, &mut st.comments),
+        RightTab::Agent => {
+            let mut view = st.workspace.agent_view as usize;
+            segments(
+                ui,
+                "agent-view",
+                &mut view,
+                &["Chat", "Comments"],
+                st.reduced_motion,
+            );
+            st.workspace.agent_view = [AgentView::Chat, AgentView::Comments][view];
+            ui.add_space(theme::SECTION_GAP);
+            match st.workspace.agent_view {
+                AgentView::Chat => comments::agent_panel(ui, ed, &mut st.comments),
+                AgentView::Comments => comments::panel(ui, ed, &mut st.comments),
+            }
+        }
         RightTab::Style => inspector::panel(ui, ed, st),
+    }
+}
+
+/// The prompt card under a box drawn with the Generate tool. No image model is connected
+/// yet, so Generate stays off and the box remains a placeholder.
+pub(super) fn generate_prompt(
+    ctx: &egui::Context,
+    ed: &mut Editor,
+    st: &mut UiState,
+    canvas: Rect,
+) {
+    let Some(draft) = &mut st.workspace.generate else {
+        return;
+    };
+    let Some(world) = ed.doc.world_rect(draft.node) else {
+        st.workspace.generate = None;
+        return;
+    };
+    let screen = |x: f64, y: f64| {
+        let s = ed.camera.world_to_screen(crate::geom::v2(x, y));
+        canvas.min + vec2(s.x as f32, s.y as f32)
+    };
+    let top = screen(world.x, world.y);
+    let bottom = screen(world.x + world.w, world.y + world.h);
+    let half = PROMPT_W / 2.0 + FLOAT_INSET;
+    let x = ((top.x + bottom.x) / 2.0).clamp(canvas.left() + half, canvas.right() - half);
+    let y = (bottom.y + 8.0).min(canvas.bottom() - 220.0);
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    egui::Area::new(Id::new("workspace-generate-prompt"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(pos2(x, y))
+        .show(ctx, |ui| {
+            let p = theme::pal(ui);
+            float_frame(ui).show(ui, |ui| {
+                ui.set_width(PROMPT_W);
+                ui.spacing_mut().item_spacing.y = theme::ROW_GAP + 2.0;
+                ui.horizontal(|ui| {
+                    let r = ui
+                        .allocate_exact_size(egui::Vec2::splat(theme::TOOL_GLYPH), Sense::hover())
+                        .0;
+                    theme::paint_icon(ui.painter(), r, Icon::ImageAi, p.icon);
+                    ui.label(super::title_text("Generate image"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{:.0} × {:.0}",
+                                world.w.round(),
+                                world.h.round()
+                            ))
+                            .size(theme::SECONDARY)
+                            .color(p.tertiary),
+                        );
+                    });
+                });
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut draft.prompt)
+                        .hint_text("Describe the image you want")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if std::mem::take(&mut draft.focus) {
+                    edit.request_focus();
+                }
+                ui.label(
+                    RichText::new(
+                        "No image model is connected yet, so the box stays a placeholder.",
+                    )
+                    .size(theme::SECONDARY)
+                    .color(p.tertiary),
+                );
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled(false, Button::new("Generate"))
+                            .on_disabled_hover_text("Connect an image model to generate images");
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        });
+    if close {
+        st.workspace.generate = None;
     }
 }
 
@@ -871,7 +1011,9 @@ fn zoom_control(ui: &mut Ui, ed: &mut Editor, light_canvas: &mut bool) {
 }
 
 pub(super) fn toolbar(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState, canvas: Rect) {
-    let roomy = canvas.width() >= 395.0;
+    let roomy = canvas.width() >= DOCK_ROOM;
+    let docked =
+        |tool: Tool| PRIMARY_TOOLS.contains(&tool) && (roomy || NARROW_TOOLS.contains(&tool));
     egui::Area::new(Id::new("workspace-tools"))
         .fade_in(false)
         .pivot(Align2::CENTER_BOTTOM)
@@ -887,32 +1029,21 @@ pub(super) fn toolbar(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState, ca
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::ROW_GAP;
                         for tool in PRIMARY_TOOLS {
-                            if roomy
-                                || matches!(
-                                    tool,
-                                    Tool::Select | Tool::Pen | Tool::Hand | Tool::Frame
-                                )
-                            {
+                            if docked(tool) {
                                 tool_control(ui, ed, tool, false, st.reduced_motion);
                             }
                         }
-                        let extra_tool = !PRIMARY_TOOLS.contains(&ed.tool)
-                            || (!roomy
-                                && matches!(ed.tool, Tool::Rect | Tool::Text | Tool::Comment));
                         let extra = icon_control(
                             ui,
                             Icon::More,
                             "More tools",
-                            extra_tool,
+                            !docked(ed.tool),
                             false,
                             st.reduced_motion,
                         );
                         egui::Popup::menu(&extra).show(|ui| {
                             for tool in Tool::ALL {
-                                if !PRIMARY_TOOLS.contains(&tool)
-                                    || (!roomy
-                                        && matches!(tool, Tool::Rect | Tool::Text | Tool::Comment))
-                                {
+                                if !docked(tool) {
                                     tool_menu_item(ui, ed, tool);
                                 }
                             }
@@ -1063,5 +1194,63 @@ mod tests {
         assert_eq!(canvas, docked);
         frame(&mut ed, &mut st, &ctx, 0.096);
         assert!(!shown(&ctx, "workspace-project-bar"));
+    }
+
+    #[test]
+    fn a_generate_box_keeps_its_prompt_open_until_the_box_is_deleted() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut ed = crate::demo::showcase();
+        let mut st = UiState::default();
+        let prompt = || {
+            ctx.memory(|m| {
+                m.areas().visible_last_frame(&egui::LayerId::new(
+                    egui::Order::Foreground,
+                    Id::new("workspace-generate-prompt"),
+                ))
+            })
+        };
+        frame(&mut ed, &mut st, &ctx, 0.0);
+        ed.run(Action::Tool(Tool::Generate));
+        let at = crate::geom::v2(640.0, 400.0);
+        for e in [
+            crate::editor::InputEvent::PointerDown {
+                pos: at,
+                button: crate::editor::Button::Primary,
+                pressure: None,
+                time_ms: 0.0,
+            },
+            crate::editor::InputEvent::PointerUp {
+                pos: at,
+                button: crate::editor::Button::Primary,
+                time_ms: 40.0,
+            },
+        ] {
+            ed.handle(e);
+        }
+        frame(&mut ed, &mut st, &ctx, 0.016);
+        frame(&mut ed, &mut st, &ctx, 0.032);
+        assert!(prompt());
+
+        // Deleting the box closes its prompt.
+        ed.run(Action::Delete);
+        frame(&mut ed, &mut st, &ctx, 0.048);
+        frame(&mut ed, &mut st, &ctx, 0.064);
+        assert!(!prompt());
+        assert!(st.workspace.generate.is_none());
+    }
+
+    #[test]
+    fn comments_moved_from_the_navigator_into_the_agent_tab() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut ed = crate::demo::showcase();
+        let mut st = UiState::default();
+        st.workspace.right_tab = RightTab::Agent;
+        st.workspace.agent_view = AgentView::Comments;
+        // The Comments view draws the thread list and its settings without panicking.
+        frame(&mut ed, &mut st, &ctx, 0.0);
+        frame(&mut ed, &mut st, &ctx, 0.016);
+        assert!(st.workspace.agent_view == AgentView::Comments);
     }
 }
