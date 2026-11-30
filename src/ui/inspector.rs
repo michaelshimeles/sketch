@@ -525,7 +525,7 @@ fn compact_slider(
     range: std::ops::RangeInclusive<f64>,
     speed: f64,
 ) {
-    const THUMB: egui::Vec2 = egui::vec2(12.0, 4.0);
+    const THUMB: egui::Vec2 = egui::vec2(16.0, 8.0);
     let p = theme::pal(ui);
     let response = ui
         .scope(|ui| {
