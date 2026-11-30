@@ -231,7 +231,10 @@ fn editing_tools_update_move_duplicate_and_delete() {
         json!({"updates": [{"nodeIds": [a.clone()], "styles": {"backgroundColor": "linear-gradient(90deg, red, blue)", "boxShadow": "0 1px 2px black", "filter": "blur(2px)", "transform": "rotate(5deg)", "sketch": true, "roughness": 2}}]}),
     );
     assert_eq!(up["updated"], 1);
-    assert_eq!(up["ignoredStyles"][a.as_str().unwrap()], json!(["transform"]));
+    assert_eq!(
+        up["ignoredStyles"][a.as_str().unwrap()],
+        json!(["transform"])
+    );
     let an = h.ed.doc.get(num(&a)).unwrap();
     assert_eq!(an.style.filters.len(), 1);
     assert_eq!(an.style.shadows.len(), 1);
