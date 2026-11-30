@@ -9,8 +9,8 @@
 use crate::geom::v2;
 use crate::model::rough::{FillStyle, Rough};
 use crate::model::{
-    Align, AutoLayout, BlendMode, Color, Direction, ImageMode, LineStyle, Node, NodeKind, Outline,
-    Paint, Shadow, Sizing, Stop, TextAlign,
+    Align, AutoLayout, BlendMode, Color, Direction, Filter, FilterKind, ImageMode, LineStyle, Node,
+    NodeKind, Outline, Paint, Shadow, ShadowMode, Sizing, Stop, TextAlign,
 };
 use serde_json::{Map, Value};
 
@@ -1010,8 +1010,36 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 true
             }
+            "filter" => match filter_list(v, fs, true) {
+                Some((list, drops)) => {
+                    n.style.filters = list;
+                    // A drop-shadow() replaces the outer shadows and switches them to follow
+                    // the drawn shape; no drop-shadow() hands them back to the box.
+                    if !drops.is_empty() || n.style.shadow_mode == ShadowMode::Drop {
+                        n.style.shadows.retain(|s| s.inset);
+                        n.style.shadows.extend(drops.iter().copied());
+                        n.style.shadow_mode = if drops.is_empty() {
+                            ShadowMode::Box
+                        } else {
+                            ShadowMode::Drop
+                        };
+                    }
+                    true
+                }
+                None => false,
+            },
+            "backdropFilter" => match filter_list(v, fs, false) {
+                Some((list, _)) => {
+                    n.style.backdrop_filters = list;
+                    true
+                }
+                None => false,
+            },
             "boxShadow" => match shadows(v, fs) {
                 Some(list) => {
+                    if list.iter().any(|s| !s.inset) {
+                        n.style.shadow_mode = ShadowMode::Box;
+                    }
                     n.style.shadows = list;
                     true
                 }
@@ -1292,6 +1320,124 @@ fn apply_outline(n: &mut Node, v: &str, fs: f64) -> bool {
         n.style.outline = Some(o);
     }
     any
+}
+
+fn angle(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let num = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    if let Some(t) = s.strip_suffix("deg") {
+        return num(t);
+    }
+    if let Some(t) = s.strip_suffix("grad") {
+        return num(t).map(|v| v * 0.9);
+    }
+    if let Some(t) = s.strip_suffix("turn") {
+        return num(t).map(|v| v * 360.0);
+    }
+    if let Some(t) = s.strip_suffix("rad") {
+        return num(t).map(f64::to_degrees);
+    }
+    (s == "0").then_some(0.0)
+}
+
+/// `filter` / `backdrop-filter`: `none` or a space-separated list of blur(), brightness(),
+/// contrast(), grayscale(), hue-rotate(), invert(), saturate() and sepia(). With `allow_drop`
+/// (the layer `filter` only), `drop-shadow(x y [blur] [color])` comes back as outer shadows.
+pub fn filter_list(v: &str, fs: f64, allow_drop: bool) -> Option<(Vec<Filter>, Vec<Shadow>)> {
+    if v.trim().eq_ignore_ascii_case("none") {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let (mut list, mut drops) = (Vec::new(), Vec::new());
+    for item in split_ws(v) {
+        let open = item.find('(')?;
+        let inner = item[open + 1..].strip_suffix(')')?.trim();
+        let name = item[..open].to_ascii_lowercase();
+        let amount = |default: f64| -> Option<f64> {
+            if inner.is_empty() {
+                return Some(default);
+            }
+            let v = match percent(inner) {
+                Some(p) => p * 100.0,
+                None => inner.parse::<f64>().ok()? * 100.0,
+            };
+            (v.is_finite() && v >= 0.0).then_some(v)
+        };
+        let (kind, value) = match name.as_str() {
+            "blur" => (
+                FilterKind::Blur,
+                if inner.is_empty() {
+                    0.0
+                } else {
+                    length(inner, fs).filter(|v| *v >= 0.0)?
+                },
+            ),
+            "brightness" => (FilterKind::Brightness, amount(100.0)?),
+            "contrast" => (FilterKind::Contrast, amount(100.0)?),
+            "saturate" => (FilterKind::Saturate, amount(100.0)?),
+            "grayscale" => (FilterKind::Grayscale, amount(100.0)?.min(100.0)),
+            "invert" => (FilterKind::Invert, amount(100.0)?.min(100.0)),
+            "sepia" => (FilterKind::Sepia, amount(100.0)?.min(100.0)),
+            "hue-rotate" => (
+                FilterKind::HueRotate,
+                if inner.is_empty() { 0.0 } else { angle(inner)? },
+            ),
+            "drop-shadow" if allow_drop => {
+                let mut sh = Shadow {
+                    color: Color::BLACK,
+                    ..Shadow::default()
+                };
+                let mut nums = Vec::new();
+                for p in split_ws(inner) {
+                    if let Some(l) = length(&p, fs) {
+                        nums.push(l);
+                    } else {
+                        sh.color = color(&p)?;
+                    }
+                }
+                match nums.as_slice() {
+                    [x, y] => (sh.x, sh.y, sh.blur) = (*x, *y, 0.0),
+                    [x, y, b] if *b >= 0.0 => (sh.x, sh.y, sh.blur) = (*x, *y, *b),
+                    _ => return None,
+                }
+                drops.push(sh);
+                continue;
+            }
+            _ => return None,
+        };
+        list.push(Filter {
+            kind,
+            value: (value * 1000.0).round() / 1000.0,
+            visible: true,
+        });
+    }
+    (!list.is_empty() || !drops.is_empty()).then_some((list, drops))
+}
+
+/// One filter as CSS: `blur(4px)`, `grayscale(50%)`, `hue-rotate(90deg)`.
+fn filter_css(f: &Filter) -> String {
+    let num = |v: f64| {
+        let r = (v * 100.0).round() / 100.0;
+        if r == r.trunc() {
+            format!("{}", r as i64)
+        } else {
+            format!("{r}")
+        }
+    };
+    match f.kind {
+        FilterKind::Blur => format!("blur({})", px(f.value)),
+        FilterKind::HueRotate => format!("hue-rotate({}deg)", num(f.value)),
+        k => {
+            let name = match k {
+                FilterKind::Brightness => "brightness",
+                FilterKind::Contrast => "contrast",
+                FilterKind::Grayscale => "grayscale",
+                FilterKind::Invert => "invert",
+                FilterKind::Saturate => "saturate",
+                _ => "sepia",
+            };
+            format!("{name}({}%)", num(f.value))
+        }
+    }
 }
 
 /// `box-shadow`: a comma-separated list of `[inset] x y [blur [spread]] [color]`, or `none`.
@@ -1606,11 +1752,50 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
             put("outlineOffset", px(o.offset));
         }
     }
+    // Layer filters, with drop shadows (which follow the drawn shape) as drop-shadow().
+    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    let mut layer: Vec<String> = n
+        .style
+        .filters
+        .iter()
+        .filter(|f| f.visible)
+        .map(filter_css)
+        .collect();
+    if drop {
+        layer.extend(
+            n.style
+                .shadows
+                .iter()
+                .filter(|s| s.visible && !s.inset)
+                .map(|s| {
+                    format!(
+                        "drop-shadow({} {} {} {})",
+                        px(s.x),
+                        px(s.y),
+                        px(s.blur),
+                        color_css(s.color)
+                    )
+                }),
+        );
+    }
+    if !layer.is_empty() {
+        put("filter", layer.join(" "));
+    }
+    let backdrop: Vec<String> = n
+        .style
+        .backdrop_filters
+        .iter()
+        .filter(|f| f.visible)
+        .map(filter_css)
+        .collect();
+    if !backdrop.is_empty() {
+        put("backdropFilter", backdrop.join(" "));
+    }
     let shadow_css: Vec<String> = n
         .style
         .shadows
         .iter()
-        .filter(|s| s.visible)
+        .filter(|s| s.visible && (s.inset || !drop))
         .map(|s| {
             format!(
                 "{}{} {} {} {} {}",
@@ -1751,6 +1936,65 @@ mod tests {
 
     fn rect() -> Node {
         Node::new(NodeId(9), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0))
+    }
+
+    #[test]
+    fn filters_round_trip_through_css() {
+        let mut n = Node::new(NodeId(1), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "filter: blur(4px) grayscale(50%); backdrop-filter: blur(8px) hue-rotate(0.25turn) brightness(1.5)",
+            ),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert_eq!(n.style.filters.len(), 2);
+        assert_eq!(n.style.filters[1].kind, FilterKind::Grayscale);
+        assert_eq!(n.style.filters[1].value, 50.0);
+        assert_eq!(n.style.backdrop_filters[1].value, 90.0);
+        assert_eq!(n.style.backdrop_filters[2].value, 150.0);
+        let c = computed(&n, None, true);
+        assert_eq!(c["filter"], "blur(4px) grayscale(50%)");
+        assert_eq!(
+            c["backdropFilter"],
+            "blur(8px) hue-rotate(90deg) brightness(150%)"
+        );
+        // none clears; garbage is reported and leaves the list alone.
+        let a = apply(
+            &mut n,
+            &parse_inline("filter: sparkle(3)"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["filter".to_string()]);
+        assert_eq!(n.style.filters.len(), 2);
+        apply(&mut n, &parse_inline("filter: none"), &Context::default());
+        assert!(n.style.filters.is_empty());
+        assert!(!computed(&n, None, true).contains_key("filter"));
+    }
+
+    #[test]
+    fn drop_shadow_filter_becomes_a_drop_mode_shadow() {
+        let mut n = Node::new(NodeId(1), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let a = apply(
+            &mut n,
+            &parse_inline("filter: blur(2px) drop-shadow(1px 2px 3px #ff0000)"),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert_eq!(n.style.shadow_mode, ShadowMode::Drop);
+        assert_eq!(n.style.shadows.len(), 1);
+        assert_eq!((n.style.shadows[0].x, n.style.shadows[0].blur), (1.0, 3.0));
+        let c = computed(&n, None, true);
+        assert_eq!(c["filter"], "blur(2px) drop-shadow(1px 2px 3px #ff0000)");
+        assert!(!c.contains_key("boxShadow"));
+        // A backdrop-filter has no drop-shadow.
+        let a = apply(
+            &mut n,
+            &parse_inline("backdrop-filter: drop-shadow(1px 1px)"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["backdropFilter".to_string()]);
     }
 
     #[test]

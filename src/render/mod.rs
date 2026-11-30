@@ -1,5 +1,6 @@
 pub mod draw;
 pub mod effects;
+pub mod filters;
 pub mod frame;
 pub mod gpu;
 pub mod mesh;

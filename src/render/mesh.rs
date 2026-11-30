@@ -27,6 +27,9 @@ pub const PAINT_LINEAR: u32 = 1;
 pub const PAINT_RADIAL: u32 = 2;
 pub const PAINT_IMAGE: u32 = 3;
 pub const PAINT_IMAGE_TILE: u32 = 4;
+/// Samples the texture bound as the image at the pixel's own position (filtered backdrops and
+/// finished filter layers).
+pub const PAINT_BACKDROP: u32 = 7;
 
 impl Vertex {
     pub fn solid(pos: [f32; 2], color: [f32; 4]) -> Vertex {

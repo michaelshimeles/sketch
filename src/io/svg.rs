@@ -67,7 +67,17 @@ pub fn export_bounds(doc: &Document, roots: &[NodeId]) -> Option<Rect> {
             }) {
                 continue;
             }
-            rects.push(draw::draw_bounds(nd, wr).union(&style_bounds(nd, wr)));
+            // Blurs on the layer or an ancestor smear it past its box.
+            let reach: f64 = std::iter::once(id)
+                .chain(doc.ancestors(id))
+                .filter_map(|a| doc.get(a))
+                .map(|a| crate::render::filters::reach(&a.style.filters))
+                .sum();
+            rects.push(
+                draw::draw_bounds(nd, wr)
+                    .union(&style_bounds(nd, wr))
+                    .inflate(reach),
+            );
         }
     }
     Rect::union_all(&rects).map(|r| {
@@ -137,6 +147,7 @@ struct Writer<'a> {
     out: String,
     defs: String,
     next_def: usize,
+    noted_backdrop: bool,
 }
 
 impl Writer<'_> {
@@ -591,6 +602,56 @@ impl Writer<'_> {
         );
     }
 
+    /// The `filter` attribute for a layer's visible filters (blur and the color functions as
+    /// an feGaussianBlur / feColorMatrix chain), adding its definition. Backdrop filters have
+    /// no SVG equivalent and are skipped.
+    fn layer_filter(&mut self, id: NodeId, nd: &Node, wr: Rect) -> String {
+        let list = crate::render::filters::visible(&nd.style.filters);
+        if !nd.style.backdrop_filters.iter().any(|f| f.visible) && list.is_empty() {
+            return String::new();
+        }
+        if nd.style.backdrop_filters.iter().any(|f| f.visible) && !self.noted_backdrop {
+            self.noted_backdrop = true;
+            self.defs
+                .push_str("<!-- backdrop-filter has no SVG equivalent and is not exported -->");
+        }
+        if list.is_empty() {
+            return String::new();
+        }
+        let reach = crate::render::filters::reach(&nd.style.filters);
+        let region = export_bounds(self.doc, &[id])
+            .unwrap_or(wr)
+            .union(&wr)
+            .inflate(reach + 2.0);
+        let mut chain = String::new();
+        for f in &list {
+            if f.kind == crate::model::FilterKind::Blur {
+                let _ = write!(
+                    chain,
+                    "<feGaussianBlur stdDeviation=\"{}\"/>",
+                    n(f.value.max(0.0) / 2.0)
+                );
+            } else if let Some(m) = crate::render::filters::color_matrix(f.kind, f.value) {
+                let vals: Vec<String> = m.iter().map(|v| n(*v as f64)).collect();
+                let _ = write!(
+                    chain,
+                    "<feColorMatrix type=\"matrix\" values=\"{}\"/>",
+                    vals.join(" ")
+                );
+            }
+        }
+        let fid = self.def_id("fx");
+        let _ = write!(
+            self.defs,
+            "<filter id=\"{fid}\" filterUnits=\"userSpaceOnUse\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" color-interpolation-filters=\"sRGB\">{chain}</filter>",
+            n(region.x),
+            n(region.y),
+            n(region.w),
+            n(region.h)
+        );
+        format!(" filter=\"url(#{fid})\"")
+    }
+
     fn node(&mut self, id: NodeId, opacity: f64, depth: usize) {
         let doc = self.doc;
         let Some(nd) = doc.get(id) else { return };
@@ -605,6 +666,7 @@ impl Writer<'_> {
         } else {
             String::new()
         };
+        let blend = format!("{}{blend}", self.layer_filter(id, nd, wr));
         let label = esc(&nd.name);
         let aria = match &nd.kind {
             NodeKind::Text { text, .. } => format!(" aria-label=\"{}\"", esc(text)),
@@ -691,6 +753,7 @@ pub fn export_in(
         out: String::new(),
         defs: String::new(),
         next_def: 0,
+        noted_backdrop: false,
     };
     if let Some(bg) = background {
         let _ = writeln!(

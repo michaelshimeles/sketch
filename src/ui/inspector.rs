@@ -13,6 +13,7 @@ use crate::model::{
 use crate::theme;
 use egui::{RichText, Ui};
 
+mod filters;
 mod picker;
 mod tokens;
 
@@ -447,6 +448,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, true);
             }
+            separator(ui);
+            filters::section(ui, ed, &ids, &first);
             if matches!(first.kind, NodeKind::Connector { .. }) {
                 separator(ui);
                 arrow_section(ui, ed, &ids, &first);
