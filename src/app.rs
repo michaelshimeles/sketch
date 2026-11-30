@@ -43,6 +43,8 @@ pub struct App {
     title: String,
     /// When egui asked for a delayed repaint (tooltips, caret blink, animations).
     next_repaint: Option<Instant>,
+    /// A video recording of a layer in progress.
+    recording: Option<crate::io::video::Recorder>,
     #[cfg(target_os = "macos")]
     menu: Option<crate::macos::NativeMenu>,
     /// Tool calls from the MCP server, and the server itself (stops when dropped).
@@ -87,6 +89,7 @@ impl App {
             captured: false,
             title: String::new(),
             next_repaint: None,
+            recording: None,
             #[cfg(target_os = "macos")]
             menu: None,
             mcp: None,
@@ -414,6 +417,94 @@ impl App {
         }
     }
 
+    /// Start recording the selected layer to video.
+    fn start_recording(&mut self, scale: u8) {
+        use crate::io::video::{self, Recorder};
+        if self.recording.is_some() {
+            return;
+        }
+        let sel = self.ed.top_selection();
+        let [root] = sel[..] else {
+            self.ed.status = "Select one layer to record".into();
+            return;
+        };
+        let Some(gpu) = self.offscreen() else {
+            self.ed.status = "Recording needs the GPU".into();
+            return;
+        };
+        let page = self.ed.active_page;
+        match Recorder::start(gpu, self.ed.page_doc(page), page, root, scale as f64) {
+            Ok(rec) => {
+                self.st.video.started = Some(Instant::now());
+                self.recording = Some(rec);
+                self.ed.status = "Recording…".into();
+            }
+            Err(e) => {
+                self.ed.status = if video::SUPPORTED {
+                    format!("Could not start recording: {e}")
+                } else {
+                    e
+                };
+            }
+        }
+    }
+
+    /// Finish the recording and ask where to save it.
+    fn stop_recording(&mut self) {
+        self.st.video.started = None;
+        let Some(rec) = self.recording.take() else {
+            return;
+        };
+        let name = self
+            .ed
+            .page_doc(rec.page)
+            .get(rec.root)
+            .map_or(self.st.project_name.clone(), |n| n.name.clone());
+        let tmp = match rec.finish() {
+            Ok(p) => p,
+            Err(e) => {
+                self.error(format!("Recording failed: {e}"));
+                return;
+            }
+        };
+        let out = rfd::FileDialog::new()
+            .add_filter("MP4", &["mp4"])
+            .set_file_name(format!("{}.mp4", crate::project::folder_name(&name)))
+            .save_file()
+            .map(|p| with_ext(p, "mp4"));
+        match out {
+            Some(out) => match std::fs::copy(&tmp, &out) {
+                Ok(_) => self.ed.status = format!("Saved {}", out.display()),
+                Err(e) => self.error(format!("Could not save the video: {e}")),
+            },
+            None => self.ed.status = "Recording discarded".into(),
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Capture a frame when one is due, and stop at the length cap or when the layer is gone.
+    /// Returns when to wake for the next frame.
+    fn tick_recording(&mut self) -> Option<Instant> {
+        use crate::io::video::Tick;
+        let rec = self.recording.as_mut()?;
+        let gone = self.ed.page_doc(rec.page).get(rec.root).is_none();
+        let failed = rec.failed();
+        let tick = rec.tick(self.ed.page_doc(rec.page));
+        if let Some(e) = failed {
+            self.st.video.started = None;
+            if let Some(rec) = self.recording.take() {
+                rec.cancel();
+            }
+            self.error(format!("Recording failed: {e}"));
+            return None;
+        }
+        if gone || tick == Tick::CapReached {
+            self.stop_recording();
+            return None;
+        }
+        self.recording.as_ref().map(|r| r.next_wake())
+    }
+
     /// Bring a file into the current page: SVG, Excalidraw scene/library, image, or a
     /// Sketch page. Without an open project, a new project is created from it.
     fn import_into_page(&mut self, p: &std::path::Path, at: Option<V2>) {
@@ -647,6 +738,8 @@ impl App {
                     self.export(spec);
                 }
                 AppRequest::Export(spec) => self.export(spec),
+                AppRequest::RecordVideo { scale } => self.start_recording(scale),
+                AppRequest::StopVideo => self.stop_recording(),
                 AppRequest::CopyAsPng => {
                     let roots = self.export_roots();
                     let Some(gpu) = self.offscreen() else {
@@ -1301,6 +1394,10 @@ impl ApplicationHandler<UserEvent> for App {
             g.window.request_redraw();
         }
         let wake = match (self.next_repaint, self.session.next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wake = match (wake, self.tick_recording()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

@@ -146,6 +146,12 @@ pub enum AppRequest {
     },
     /// Open a file (a comment attachment) in its default app.
     OpenFile(PathBuf),
+    /// Start recording the selected layer to video, at 1x or 2x.
+    RecordVideo {
+        scale: u8,
+    },
+    /// Stop recording and ask where to save the video.
+    StopVideo,
 }
 
 #[derive(Debug, Clone)]

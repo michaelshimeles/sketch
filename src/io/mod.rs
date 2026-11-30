@@ -8,3 +8,6 @@ pub mod pdf;
 pub mod png;
 pub mod svg;
 pub mod svg_import;
+pub mod video;
+#[cfg(target_os = "macos")]
+mod video_avf;
