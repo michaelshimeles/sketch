@@ -2,7 +2,7 @@
 //! lists, edited as one list of rows. Each row has a type menu grouped under Layer and
 //! Backdrop, a value field with its unit, a visibility toggle and remove.
 
-use super::{FIELD_H, GAP, add_remove, apply, num_input, section_header, visibility};
+use super::{FIELD_H, GAP, add_remove, apply, num_input, section_header_add, visibility};
 use crate::editor::Editor;
 use crate::model::{Filter, FilterKind, Node, NodeId};
 use egui::Ui;
@@ -85,11 +85,14 @@ pub fn add_default(n: &mut Node) {
 }
 
 pub fn section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
-    section_header(ui, "Filters", |ui| {
-        if add_remove(ui, true, "Add filter") {
-            apply(ed, "filters", ids, add_default);
-        }
+    let empty = first.style.filters.is_empty() && first.style.backdrop_filters.is_empty();
+    let mut add = false;
+    let title = section_header_add(ui, "Filters", empty, |ui| {
+        add = add_remove(ui, true, "Add filter");
     });
+    if add || title {
+        apply(ed, "filters", ids, add_default);
+    }
     let rows: Vec<(Slot, Filter)> = first
         .style
         .filters

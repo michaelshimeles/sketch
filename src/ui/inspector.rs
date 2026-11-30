@@ -131,11 +131,41 @@ pub(super) fn grid_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A section title with optional actions (add, remove) on the right, as in Figma and Paper.
 pub(super) fn section_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+    section_header_add(ui, title, false, actions);
+}
+
+/// [`section_header`] for a section that can start empty. When `empty`, clicking the title
+/// row (anywhere the buttons are not) returns true, and the caller adds the first row, as
+/// the "+" does. The row shows a pointer cursor then.
+pub(super) fn section_header_add(
+    ui: &mut Ui,
+    title: &str,
+    empty: bool,
+    actions: impl FnOnce(&mut Ui),
+) -> bool {
+    let rect = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(ui.available_width(), FIELD_H),
+    );
+    // Registered before the buttons, so they stay on top and keep their own clicks.
+    let resp = ui.interact(
+        rect,
+        ui.id().with(("section-title", title)),
+        if empty {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
     ui.horizontal(|ui| {
         ui.set_min_height(FIELD_H);
         ui.label(title_text(title));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
     });
+    empty
+        && resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
 }
 
 /// A number field with its label inside on the left, like Figma's "X 120". Dragging the
@@ -1634,8 +1664,15 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     grid_row(ui, |ui| {
         let w = ui.available_width() - TOKEN_W;
         let c = cs.map(|c| c.color).unwrap_or(Color::INK);
+        // Across layers there is no one color; inside a text edit the caret's style rules.
+        let across = ed.text_edit.is_none();
+        let top = |n: &Node| n.style.fills.last().map(|p| p.preview_color());
+        let mix = ChipMixed {
+            color: across && mixed(ed, ids, |n| top(n).map(|c| (c.r, c.g, c.b))),
+            alpha: across && mixed(ed, ids, |n| top(n).map(|c| c.a)),
+        };
         picker::field(ui, ed, ids, first, "color", w, |ui, ed| {
-            if let Some(nc) = color_chip(ui, ed, c, w, None).color {
+            if let Some(nc) = color_chip_with(ui, ed, c, w, None, mix).color {
                 ed.style_text("color", |s| s.color = Some(nc));
             }
         });
@@ -1644,7 +1681,13 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         let w = cols(ui, 2);
         let size = cs.map_or(*font_size, |c| c.size);
         picker::field(ui, ed, ids, first, "fontSize", w - TOKEN_W, |ui, ed| {
-            if let Some(v) = num_field(ui, ed, "Size", size, 0.5, 1.0..=1000.0, w - TOKEN_W) {
+            let mode = NumMode {
+                mixed: ed.text_edit.is_none() && mixed(ed, ids, |n| n.kind.font_size()),
+                ..Default::default()
+            };
+            if let Some(v) =
+                num_field_with(ui, ed, "Size", mode, size, 0.5, 1.0..=1000.0, w - TOKEN_W)
+            {
                 ed.style_text("font size", |s| s.size = Some(v));
             }
         });
@@ -1735,16 +1778,21 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
 
 fn fills(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let fills = first.style.fills.clone();
-    section_header(ui, "Fill", |ui| {
-        if add_remove(ui, true, "Add fill") {
-            let c = fills
-                .last()
-                .map_or(Color::rgb(0xd9, 0xd9, 0xd9), |p| p.preview_color());
-            apply_unlinking(ed, "fills", ids, &["background"], |n| {
-                n.style.fills.push(Paint::solid(c))
-            });
-        }
+    let add_fill = |ed: &mut Editor| {
+        let c = fills
+            .last()
+            .map_or(Color::rgb(0xd9, 0xd9, 0xd9), |p| p.preview_color());
+        apply_unlinking(ed, "fills", ids, &["background"], |n| {
+            n.style.fills.push(Paint::solid(c))
+        });
+    };
+    let mut add = false;
+    let title = section_header_add(ui, "Fill", fills.is_empty(), |ui| {
+        add = add_remove(ui, true, "Add fill");
     });
+    if add || title {
+        add_fill(ed);
+    }
     if mixed(ed, ids, |n| n.style.fills.clone()) {
         if replace_mixed(ui, "fills") {
             apply_unlinking(ed, "fills", ids, &["background"], |n| {
@@ -1949,15 +1997,25 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let s = &first.style;
     // Boxes get CSS border vocabulary, as in Paper; other shapes keep "Stroke".
     let boxy = matches!(first.kind, NodeKind::Rect | NodeKind::Frame { .. });
-    section_header(ui, if boxy { "Border" } else { "Stroke" }, |ui| {
-        if s.stroke.is_some() {
-            if add_remove(ui, false, "Remove stroke") {
-                apply(ed, "stroke", ids, |n| n.style.stroke = None);
+    let mut add = false;
+    let mut remove = false;
+    let title = section_header_add(
+        ui,
+        if boxy { "Border" } else { "Stroke" },
+        s.stroke.is_none(),
+        |ui| {
+            if s.stroke.is_some() {
+                remove = add_remove(ui, false, "Remove stroke");
+            } else {
+                add = add_remove(ui, true, "Add stroke");
             }
-        } else if add_remove(ui, true, "Add stroke") {
-            apply(ed, "stroke", ids, |n| n.style.stroke = Some(Color::INK));
-        }
-    });
+        },
+    );
+    if remove {
+        apply(ed, "stroke", ids, |n| n.style.stroke = None);
+    } else if add || title {
+        apply(ed, "stroke", ids, |n| n.style.stroke = Some(Color::INK));
+    }
     let Some(c) = s.stroke else { return };
     grid_row(ui, |ui| {
         let w = ui.available_width();
@@ -2102,7 +2160,11 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         grid_row(ui, |ui| {
             let w = cols(ui, 4);
             for (i, p) in ["TL", "TR", "BR", "BL"].iter().enumerate() {
-                if let Some(v) = num_field(ui, ed, p, rr[i], 0.5, 0.0..=1e4, w) {
+                let mode = NumMode {
+                    mixed: mixed(ed, ids, |n| n.style.corner_radii()[i]),
+                    ..Default::default()
+                };
+                if let Some(v) = num_field_with(ui, ed, p, mode, rr[i], 0.5, 0.0..=1e4, w) {
                     apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
                         let mut r = n.style.corner_radii();
                         r[i] = v;
@@ -2123,7 +2185,13 @@ fn border_widths(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         grid_row(ui, |ui| {
             let w = ((ui.available_width() - FIELD_H - GAP * 4.0) / 4.0).floor();
             for (i, p) in ["T", "R", "B", "L"].iter().enumerate() {
-                if let Some(v) = num_field(ui, ed, p, sw[i], 0.1, 0.0..=500.0, w) {
+                let mode = NumMode {
+                    mixed: mixed(ed, ids, |n| {
+                        n.style.stroke_sides.map_or(n.style.stroke_width, |a| a[i])
+                    }),
+                    ..Default::default()
+                };
+                if let Some(v) = num_field_with(ui, ed, p, mode, sw[i], 0.1, 0.0..=500.0, w) {
                     apply(ed, "stroke width", ids, |n| {
                         let mut a = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
                         a[i] = v;
@@ -2184,17 +2252,22 @@ fn outline_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             }
         });
     };
-    section_header(ui, "Outline", |ui| {
+    let mut add = false;
+    let mut remove = false;
+    let title = section_header_add(ui, "Outline", o.is_none(), |ui| {
         if o.is_some() {
-            if add_remove(ui, false, "Remove outline") {
-                apply(ed, "outline", ids, |n| n.style.outline = None);
-            }
-        } else if add_remove(ui, true, "Add outline") {
-            apply(ed, "outline", ids, |n| {
-                n.style.outline = Some(Outline::default())
-            });
+            remove = add_remove(ui, false, "Remove outline");
+        } else {
+            add = add_remove(ui, true, "Add outline");
         }
     });
+    if remove {
+        apply(ed, "outline", ids, |n| n.style.outline = None);
+    } else if add || title {
+        apply(ed, "outline", ids, |n| {
+            n.style.outline = Some(Outline::default())
+        });
+    }
     let Some(o) = o else { return };
     if mixed(ed, ids, |n| n.style.outline) {
         if replace_mixed(ui, "outlines") {
@@ -2239,24 +2312,27 @@ fn shadow_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, in
     } else {
         ("Shadow", "shadow")
     };
-    section_header(ui, title, |ui| {
-        if add_remove(ui, true, &format!("Add {noun}")) {
-            apply(ed, "shadows", ids, |n| {
-                let s = if inset {
-                    Shadow {
-                        inset: true,
-                        y: 2.0,
-                        blur: 4.0,
-                        ..Shadow::default()
-                    }
-                } else {
-                    Shadow::default()
-                };
-                // New entries go on top, like a new fill.
-                n.style.shadows.insert(0, s);
-            });
-        }
+    let empty = !first.style.shadows.iter().any(|s| s.inset == inset);
+    let mut add = false;
+    let title_clicked = section_header_add(ui, title, empty, |ui| {
+        add = add_remove(ui, true, &format!("Add {noun}"));
     });
+    if add || title_clicked {
+        apply(ed, "shadows", ids, |n| {
+            let s = if inset {
+                Shadow {
+                    inset: true,
+                    y: 2.0,
+                    blur: 4.0,
+                    ..Shadow::default()
+                }
+            } else {
+                Shadow::default()
+            };
+            // New entries go on top, like a new fill.
+            n.style.shadows.insert(0, s);
+        });
+    }
     let list: Vec<(usize, Shadow)> = first
         .style
         .shadows

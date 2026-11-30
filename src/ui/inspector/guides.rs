@@ -2,8 +2,8 @@
 //! drawn over the frame on the canvas. They are not part of the design and never export.
 
 use super::{
-    FIELD_H, GAP, add_remove, apply, color_chip, cols, combo, grid_row, num_field, section_header,
-    visibility,
+    FIELD_H, GAP, add_remove, apply, color_chip, cols, combo, grid_row, num_field,
+    section_header_add, visibility,
 };
 use crate::editor::Editor;
 use crate::model::{Guide, GuideAlign, GuideKind, Node, NodeId};
@@ -24,14 +24,16 @@ const ALIGNS: [(GuideAlign, &str); 4] = [
 ];
 
 pub(super) fn section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
-    section_header(ui, "Guides", |ui| {
-        if add_remove(ui, true, "Add guide") {
-            apply(ed, "guides", ids, |n| {
-                // New entries go on top, like a new shadow.
-                n.style.guides.insert(0, Guide::default());
-            });
-        }
+    let mut add = false;
+    let title = section_header_add(ui, "Guides", first.style.guides.is_empty(), |ui| {
+        add = add_remove(ui, true, "Add guide");
     });
+    if add || title {
+        apply(ed, "guides", ids, |n| {
+            // New entries go on top, like a new shadow.
+            n.style.guides.insert(0, Guide::default());
+        });
+    }
     for (i, g) in first.style.guides.clone().into_iter().enumerate() {
         ui.push_id(("guide", i), |ui| row(ui, ed, ids, i, &g));
     }
