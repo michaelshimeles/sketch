@@ -427,7 +427,7 @@ owner.
 | WP5 Panel polish | `agent/style-polish` | done (a7e785c) |
 | WP6 Video follow-ups | `agent/video-followups` | done (6f99c8d) |
 | WP7 Ship | `agent/inspector-layout` | all six merged and checked; push and PR wait for approval |
-| FX1 Panel | `agent/fix-panel` | in progress |
+| FX1 Panel | `agent/fix-panel` | done (7db4d2a) |
 | FX2 Shadows | `agent/fix-shadows` | in progress |
 | FX3 Filters | `agent/fix-filters` | in progress |
 | FX4 Guides | `agent/fix-guides` | in progress |
