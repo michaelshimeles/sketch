@@ -612,8 +612,9 @@ impl Writer<'_> {
         };
         let _ = writeln!(
             self.out,
-            "{ind}<g id=\"n{}\" data-name=\"{label}\"{aria}{blend}>",
-            id.0
+            "{ind}<g id=\"n{}\" data-name=\"{label}\"{aria}{blend}{}>",
+            id.0,
+            crate::mcp::css::svg_attrs(&nd.style.other_css)
         );
         let inner_ind = format!("{ind}  ");
         if has_box_style(nd) {
