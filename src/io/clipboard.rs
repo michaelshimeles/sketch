@@ -86,12 +86,21 @@ pub struct Payload {
     /// Page the layers came from (same page: offset paste).
     #[serde(default)]
     pub page: Option<String>,
+    /// Project the layers came from; their token links only apply there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// Images used by the layers: asset id → base64 bytes.
     #[serde(default)]
     pub assets: HashMap<String, String>,
 }
 
-pub fn encode(nodes: &[Node], roots: &[NodeId], world: &[Rect], page: Option<&str>) -> String {
+pub fn encode(
+    nodes: &[Node],
+    roots: &[NodeId],
+    world: &[Rect],
+    page: Option<&str>,
+    project: Option<&str>,
+) -> String {
     let mut assets = HashMap::new();
     for n in nodes {
         for p in &n.style.fills {
@@ -108,6 +117,7 @@ pub fn encode(nodes: &[Node], roots: &[NodeId], world: &[Rect], page: Option<&st
         roots: roots.to_vec(),
         world: world.to_vec(),
         page: page.map(String::from),
+        project: project.map(String::from),
         assets,
     })
     .expect("clipboard payload serializes")
