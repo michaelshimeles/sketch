@@ -7,11 +7,20 @@ use std::collections::BTreeMap;
 pub struct Prototype {
     pub states: Vec<State>,
     pub start: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flow_start: bool,
 }
 
 impl Prototype {
     pub fn remap_layers(&mut self, ids: &std::collections::HashMap<NodeId, NodeId>) {
         for state in &mut self.states {
+            state.links = std::mem::take(&mut state.links)
+                .into_iter()
+                .filter_map(|(id, target)| {
+                    ids.get(&id)
+                        .map(|&new| (new, ids.get(&target).copied().unwrap_or(target)))
+                })
+                .collect();
             state.layers = std::mem::take(&mut state.layers)
                 .into_iter()
                 .filter_map(|(id, value)| ids.get(&id).map(|&new| (new, value)))
@@ -32,6 +41,7 @@ impl Default for Prototype {
                 ..State::default()
             }],
             start: 0,
+            flow_start: false,
         }
     }
 }
@@ -43,6 +53,8 @@ pub struct State {
     pub layers: BTreeMap<NodeId, LayerOverride>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clicks: BTreeMap<NodeId, Transition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<NodeId, NodeId>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

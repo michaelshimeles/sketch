@@ -511,7 +511,13 @@ fn start_preview(ed: &mut Editor, st: &mut UiState) {
         .selection
         .first()
         .and_then(|&id| super::prototype::frame_for(&ed.doc, id));
-    st.player = if let Some(id) = selected {
+    let start = ed.doc.root.iter().copied().find(|id| {
+        ed.doc
+            .get(*id)
+            .and_then(|node| node.prototype.as_ref())
+            .is_some_and(|flow| flow.flow_start)
+    });
+    st.player = if let Some(id) = start.or(selected) {
         super::prototype::Player::new(&ed.doc, id)
     } else {
         ed.doc

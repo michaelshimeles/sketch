@@ -7,7 +7,14 @@ use egui::{ComboBox, DragValue, Ui};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+enum ClickAction {
+    Morph(Transition),
+    Navigate(NodeId),
+}
+
 pub struct Player {
+    source: Arc<Document>,
+    entry: NodeId,
     frame: NodeId,
     base: Document,
     pub doc: Arc<Document>,
@@ -20,27 +27,42 @@ pub struct Player {
 
 impl Player {
     pub fn new(doc: &Document, frame: NodeId) -> Option<Self> {
+        doc.get(frame)?.prototype.as_ref()?;
+        Self::screen(Arc::new(doc.clone()), frame, frame)
+    }
+
+    fn screen(source: Arc<Document>, entry: NodeId, frame: NodeId) -> Option<Self> {
+        let doc = &*source;
         let node = doc.get(frame)?;
-        let flow = node.prototype.clone()?;
+        let flow = node.prototype.clone().unwrap_or_default();
         if !node.is_frame() || !node.visible || node.rect.w <= 0.0 || node.rect.h <= 0.0 {
             return None;
         }
         flow.states.get(flow.start)?;
-        let mut base = doc.clone();
+        let mut base = Document {
+            name: doc.name.clone(),
+            background: doc.background,
+            root: vec![frame],
+            nodes: doc
+                .subtree(frame)
+                .into_iter()
+                .filter_map(|id| doc.get(id).cloned().map(|node| (id, node)))
+                .collect(),
+            ..Document::default()
+        };
         let bounds = doc.world_rect(frame)?;
         let root = base.nodes.get_mut(&frame)?;
         root.parent = None;
         root.rect = bounds;
         root.kind = NodeKind::Frame { clip: true };
-        base.root = vec![frame];
-        let order: std::collections::HashSet<_> = base.paint_order().into_iter().collect();
-        base.nodes.retain(|id, _| order.contains(id));
         // Locking is an editor affordance. It must not disable a prototype hotspot.
         for node in base.nodes.values_mut() {
             node.locked = false;
             node.prototype = None;
         }
         let mut player = Self {
+            source,
+            entry,
             frame,
             doc: Arc::new(base.clone()),
             base,
@@ -50,7 +72,7 @@ impl Player {
             started: 0.0,
             duration: 0.0,
         };
-        player.restart(0.0);
+        player.transition(player.flow.start, 0.0, 0.0);
         Some(player)
     }
 
@@ -71,7 +93,17 @@ impl Player {
     }
 
     pub fn restart(&mut self, time: f64) {
-        self.transition(self.flow.start, time, 0.0);
+        if self.frame == self.entry {
+            self.transition(self.flow.start, time, 0.0);
+        } else {
+            self.navigate(self.entry);
+        }
+    }
+
+    fn navigate(&mut self, frame: NodeId) {
+        if let Some(screen) = Self::screen(self.source.clone(), self.entry, frame) {
+            *self = screen;
+        }
     }
 
     fn transition(&mut self, target: usize, time: f64, duration: f64) {
@@ -119,14 +151,22 @@ impl Player {
         t < 1.0
     }
 
-    fn action_at(&self, p: V2, zoom: f64) -> Option<Transition> {
+    fn action_at(&self, p: V2, zoom: f64) -> Option<ClickAction> {
         let mut id = hit::hit_test(&self.doc, p, zoom);
         while let Some(current) = id {
+            if let Some(&target) = self.flow.states[self.state].links.get(&current)
+                && target != self.frame
+                && self.source.get(target).is_some_and(|node| {
+                    node.is_frame() && node.visible && node.rect.w > 0.0 && node.rect.h > 0.0
+                })
+            {
+                return Some(ClickAction::Navigate(target));
+            }
             if let Some(action) = self.flow.states[self.state].clicks.get(&current)
                 && action.target != self.state
                 && action.target < self.flow.states.len()
             {
-                return Some(*action);
+                return Some(ClickAction::Morph(*action));
             }
             id = self.doc.get(current)?.parent;
         }
@@ -151,12 +191,17 @@ impl Player {
             if let Some(action) = self.action_at(world, camera.zoom) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 if response.clicked() {
-                    let duration = if reduced_motion {
-                        0.0
-                    } else {
-                        f64::from(action.duration_ms) / 1000.0
-                    };
-                    self.transition(action.target, time, duration);
+                    match action {
+                        ClickAction::Navigate(target) => self.navigate(target),
+                        ClickAction::Morph(action) => {
+                            let duration = if reduced_motion {
+                                0.0
+                            } else {
+                                f64::from(action.duration_ms) / 1000.0
+                            };
+                            self.transition(action.target, time, duration);
+                        }
+                    }
                     ui.ctx().request_repaint();
                 }
             }
@@ -195,7 +240,9 @@ pub(super) fn section(ui: &mut Ui, ed: &mut Editor, selected: NodeId, state_inde
             }
             return;
         }
-        let mut changed = false;
+        let mut changed = ui
+            .checkbox(&mut flow.flow_start, "Start playback here")
+            .changed();
         ui.label("Start state");
         changed |= pick_state(ui, "prototype-start", &flow.states, &mut flow.start, None);
         ui.horizontal(|ui| {
@@ -257,6 +304,38 @@ pub(super) fn section(ui: &mut Ui, ed: &mut Editor, selected: NodeId, state_inde
             }
         }
         ui.label("On click");
+        let previous_link = flow.states[index].links.get(&selected).copied();
+        let mut link = previous_link;
+        ComboBox::from_id_salt("prototype-frame-target")
+            .selected_text(
+                link.and_then(|id| ed.doc.get(id))
+                    .map_or("Navigate to frame…", |node| node.name.as_str()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut link, None, "None");
+                for &id in &ed.doc.root {
+                    if id != frame
+                        && let Some(node) = ed.doc.get(id).filter(|node| node.is_frame())
+                    {
+                        ui.selectable_value(&mut link, Some(id), &node.name);
+                    }
+                }
+            });
+        if link != previous_link {
+            if let Some(target) = link {
+                flow.states[index].links.insert(selected, target);
+                flow.states[index].clicks.remove(&selected);
+            } else {
+                flow.states[index].links.remove(&selected);
+            }
+            changed = true;
+        }
+        if link.is_some() {
+            if changed {
+                save(ed, frame, flow);
+            }
+            return;
+        }
         let previous = flow.states[index].clicks.get(&selected).copied();
         let mut target = previous.map_or(flow.states.len(), |a| a.target);
         pick_state(
@@ -404,6 +483,7 @@ mod tests {
                     duration_ms: 220,
                 },
             )]),
+            ..State::default()
         });
         save(&mut ed, frame, flow);
         (ed.doc, frame, sidebar, toggle)
@@ -414,12 +494,16 @@ mod tests {
         let (source, frame, sidebar, _) = fixture();
         let mut player = Player::new(&source, frame).expect("authored frame should play");
         let point = v2(12.0, 12.0);
-        let action = player.action_at(point, 1.0).unwrap();
+        let ClickAction::Morph(action) = player.action_at(point, 1.0).unwrap() else {
+            panic!("expected morph")
+        };
         player.transition(action.target, 0.0, 0.22);
         assert!(player.advance(0.11));
         assert_eq!(player.doc.nodes[&sidebar].rect.w, 60.0);
 
-        let action = player.action_at(point, 1.0).unwrap();
+        let ClickAction::Morph(action) = player.action_at(point, 1.0).unwrap() else {
+            panic!("expected morph")
+        };
         player.transition(action.target, 0.11, 0.22);
         assert_eq!(player.doc.nodes[&sidebar].rect.w, 60.0);
         assert!(player.advance(0.22));
@@ -473,6 +557,32 @@ mod tests {
         }
         assert_eq!(st.player.unwrap().doc.nodes[&sidebar].rect.w, 0.0);
         assert_eq!(ed.doc.nodes[&sidebar].rect.w, 120.0);
+    }
+
+    #[test]
+    fn navigation_uses_destination_state_and_restarts_at_entry() {
+        let (doc, frame, _, toggle) = fixture();
+        let mut ed = Editor::new(doc);
+        let destination = ed.add_node(
+            Node::new(
+                NodeId(0),
+                NodeKind::Frame { clip: true },
+                Rect::new(500.0, 0.0, 200.0, 300.0),
+            ),
+            None,
+        );
+        let mut flow = ed.doc.nodes[&frame].prototype.clone().unwrap();
+        flow.states[0].links.insert(toggle, destination);
+        save(&mut ed, frame, flow);
+        let mut player = Player::new(&ed.doc, frame).unwrap();
+        let Some(ClickAction::Navigate(target)) = player.action_at(v2(12.0, 12.0), 1.0) else {
+            panic!("expected frame link");
+        };
+        player.navigate(target);
+        assert_eq!(player.doc.root, vec![destination]);
+        player.restart(1.0);
+        assert_eq!(player.doc.root, vec![frame]);
+        assert_eq!(ed.doc.root, vec![frame, destination]);
     }
 
     #[test]
