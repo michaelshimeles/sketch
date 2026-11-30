@@ -63,7 +63,8 @@ fn seal_on_release(ed: &mut Editor, r: &egui::Response) {
 /// A row: secondary label on the left, controls on the right.
 fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(LABEL_W, 20.0), egui::Sense::hover());
+        ui.spacing_mut().item_spacing.x = GAP;
+        let (r, _) = ui.allocate_exact_size(egui::vec2(LABEL_W, FIELD_H), egui::Sense::hover());
         ui.painter().text(
             r.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -76,7 +77,39 @@ fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// A compact number field with a leading letter (like Figma's "X 120").
+/// Field height, shared by number fields, dropdowns and buttons in the panel.
+const FIELD_H: f32 = 26.0;
+/// Space between the columns of a row.
+const GAP: f32 = 8.0;
+/// The token button that follows a field that can link a design token.
+const TOKEN_W: f32 = 18.0 + GAP;
+
+/// The width of one column when the remaining row splits into `n` equal columns.
+fn cols(ui: &Ui, n: usize) -> f32 {
+    let n = n.max(1) as f32;
+    ((ui.available_width() - GAP * (n - 1.0)) / n).floor()
+}
+
+/// A row laid out on the panel's column grid.
+fn grid_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        add(ui)
+    })
+    .inner
+}
+
+/// A section title with optional actions (add, remove) on the right, as in Figma and Paper.
+fn section_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(FIELD_H);
+        ui.label(title_text(title));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+}
+
+/// A number field with its label inside on the left, like Figma's "X 120". Dragging the
+/// label scrubs the value; clicking the value types a new one.
 fn num_field(
     ui: &mut Ui,
     ed: &mut Editor,
@@ -86,17 +119,100 @@ fn num_field(
     range: std::ops::RangeInclusive<f64>,
     width: f32,
 ) -> Option<f64> {
+    num_input(ui, ed, prefix, "", value, speed, range, width)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn num_input(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    prefix: &str,
+    suffix: &str,
+    value: f64,
+    speed: f64,
+    range: std::ops::RangeInclusive<f64>,
+    width: f32,
+) -> Option<f64> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, FIELD_H), egui::Sense::hover());
+    let p = theme::pal(ui);
+    let enabled = ui.is_enabled();
+    let hovered = enabled && ui.rect_contains_pointer(rect);
+    let fill = if hovered {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        p.control
+    };
+    ui.painter().rect(
+        rect,
+        theme::CONTROL_RADIUS,
+        fill,
+        egui::Stroke::new(1.0, p.control_border),
+        egui::StrokeKind::Inside,
+    );
     let mut v = value;
-    let r = ui.add_sized(
-        egui::vec2(width, 20.0),
+    let label = prefix.trim();
+    let mut value_rect = rect.shrink2(egui::vec2(8.0, 0.0));
+    let mut scrubbed = None;
+    if !label.is_empty() {
+        let font = egui::FontId::proportional(theme::SECONDARY + 1.0);
+        let galley = ui.painter().layout_no_wrap(
+            label.to_string(),
+            font,
+            if enabled { p.secondary } else { p.tertiary },
+        );
+        let lw = (galley.size().x + 14.0).max(22.0).min(width * 0.6);
+        let lrect = egui::Rect::from_min_size(rect.min, egui::vec2(lw, FIELD_H));
+        ui.painter()
+            .galley(lrect.center() - galley.size() * 0.5, galley, p.secondary);
+        let id = ui.auto_id_with(("scrub", label));
+        let sense = if enabled {
+            egui::Sense::drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let r = ui.interact(lrect, id, sense);
+        if enabled && (r.hovered() || r.dragged()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let dx = r.drag_delta().x as f64;
+        if dx != 0.0 {
+            v = (v + dx * speed).clamp(*range.start(), *range.end());
+        }
+        value_rect.min.x = lrect.max.x - 2.0;
+        scrubbed = Some(r);
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(value_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.visuals_mut().button_frame = false;
+    child.visuals_mut().extreme_bg_color = egui::Color32::TRANSPARENT;
+    child.visuals_mut().selection.stroke = egui::Stroke::NONE;
+    child.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    child.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
+    child.spacing_mut().interact_size = value_rect.size();
+    child.spacing_mut().button_padding.x = 0.0;
+    let r = child.add(
         egui::DragValue::new(&mut v)
             .speed(speed)
             .range(range)
             .max_decimals(2)
-            .prefix(prefix),
+            .suffix(suffix),
     );
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            theme::CONTROL_RADIUS,
+            egui::Stroke::new(1.0, p.focus),
+            egui::StrokeKind::Inside,
+        );
+    }
     seal_on_release(ed, &r);
-    (r.changed() && v != value).then_some(v)
+    if let Some(s) = &scrubbed {
+        seal_on_release(ed, s);
+    }
+    (v != value).then_some(v)
 }
 
 fn color_button(ui: &mut Ui, ed: &mut Editor, c: Color) -> Option<Color> {
@@ -104,6 +220,116 @@ fn color_button(ui: &mut Ui, ed: &mut Editor, c: Color) -> Option<Color> {
     let r = ui.color_edit_button_srgba(&mut c2);
     seal_on_release(ed, &r);
     (r.changed() && from32(c2) != c).then(|| from32(c2))
+}
+
+/// The width of the opacity field that ends a color row.
+const ALPHA_W: f32 = 58.0;
+
+/// Paint types a fill's swatch popup can switch between, as Figma's picker does.
+const PAINT_KINDS: [(u8, &str); 4] = [(0, "Solid"), (1, "Linear"), (2, "Radial"), (3, "Image")];
+
+/// What a color row changed.
+#[derive(Default)]
+struct ColorEdit {
+    color: Option<Color>,
+    /// A paint type picked in the swatch popup (fills only).
+    kind: Option<u8>,
+}
+
+/// A color row as in Figma: one field with a swatch and an editable hex value, then the
+/// color's opacity in percent. `width` covers both. The swatch opens a picker; for fills
+/// (`kind` set) the picker starts with the paint types.
+fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u8>) -> ColorEdit {
+    let mut out = ColorEdit::default();
+    let hex_w = (width - ALPHA_W - GAP).max(60.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(hex_w, FIELD_H), egui::Sense::hover());
+    let p = theme::pal(ui);
+    ui.painter().rect(
+        rect,
+        theme::CONTROL_RADIUS,
+        p.control,
+        egui::Stroke::new(1.0, p.control_border),
+        egui::StrokeKind::Inside,
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(4.0, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 6.0;
+    let (sw, resp) = child.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+    egui::color_picker::show_color_at(child.painter(), c32(c), sw);
+    child.painter().rect_stroke(
+        sw,
+        3.0,
+        egui::Stroke::new(1.0, p.control_border),
+        egui::StrokeKind::Inside,
+    );
+    let resp = resp.on_hover_text("Edit color");
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if let Some(k) = kind {
+                ui.horizontal(|ui| {
+                    for (v, l) in PAINT_KINDS {
+                        if ui.selectable_label(k == v, l).clicked() && k != v {
+                            out.kind = Some(v);
+                        }
+                    }
+                });
+                ui.separator();
+            }
+            let mut cc = c32(c);
+            if egui::color_picker::color_picker_color32(
+                ui,
+                &mut cc,
+                egui::color_picker::Alpha::OnlyBlend,
+            ) && from32(cc) != c
+            {
+                out.color = Some(from32(cc));
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                ed.history.seal();
+            }
+        });
+    // The hex text keeps what is typed while focused and applies it on Enter or blur.
+    let id = child.auto_id_with("hex");
+    let hex = c.to_hex().trim_start_matches('#').to_uppercase();
+    let mut buf = if child.memory(|m| m.has_focus(id)) {
+        child
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_else(|| hex.clone())
+    } else {
+        hex
+    };
+    let r = child.add(
+        egui::TextEdit::singleline(&mut buf)
+            .id(id)
+            .frame(egui::Frame::NONE)
+            .char_limit(9)
+            .desired_width(child.available_width()),
+    );
+    if r.has_focus() {
+        child.data_mut(|d| d.insert_temp(id, buf.clone()));
+    }
+    let typed = buf.trim().trim_start_matches('#');
+    if r.lost_focus()
+        && let Some(mut nc) = Color::from_hex(&format!("#{typed}"))
+    {
+        if typed.len() == 6 {
+            nc.a = c.a;
+        }
+        if nc != c {
+            out.color = Some(nc);
+        }
+    }
+    let alpha = c.a as f64 / 255.0 * 100.0;
+    if let Some(v) = num_input(ui, ed, "", "%", alpha.round(), 1.0, 0.0..=100.0, ALPHA_W) {
+        let mut nc = out.color.unwrap_or(c);
+        nc.a = (v / 100.0 * 255.0).round() as u8;
+        out.color = Some(nc);
+    }
+    out
 }
 
 fn combo<T: PartialEq + Copy>(
@@ -169,7 +395,8 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().interact_size.y = FIELD_H;
             let ids = ed.top_selection();
             if ids.is_empty() {
                 page_section(ui, ed, st.light_canvas);
@@ -181,19 +408,20 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 return;
             }
             let first = ed.doc.get(ids[0]).cloned().unwrap();
+            // Section order follows Figma's UI3 Design panel: header, Position, Layout
+            // (auto layout included), Typography, Appearance, Fill, Stroke, then the tool-specific
+            // sections and Export.
             header(ui, ed, &ids, &first);
             separator(ui);
-            align_row(ui, ed, &ids);
+            position(ui, ed, &ids, &first);
             separator(ui);
-            geometry(ui, ed, &ids, &first);
-            child_layout(ui, ed, &ids, &first);
-            if first.is_frame() && ids.len() == 1 {
-                auto_layout(ui, ed, &ids, &first);
-            }
+            layout_section(ui, ed, &ids, &first);
             if matches!(first.kind, NodeKind::Text { .. }) {
                 separator(ui);
                 text_section(ui, ed, &ids, &first);
             }
+            separator(ui);
+            appearance(ui, ed, &ids, &first);
             if crate::render::draw::is_area(&first)
                 && !matches!(first.kind, NodeKind::Stroke { .. })
             {
@@ -215,8 +443,6 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 separator(ui);
                 sticky_section(ui, ed, &ids, &first);
             }
-            separator(ui);
-            layer(ui, ed, &ids, &first);
             if !matches!(
                 first.kind,
                 NodeKind::Text { .. }
@@ -669,7 +895,7 @@ fn header(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     }
 }
 
-fn align_row(ui: &mut Ui, ed: &mut Editor, _ids: &[NodeId]) {
+fn align_row(ui: &mut Ui, ed: &mut Editor) {
     use theme::Icon as I;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
@@ -705,34 +931,106 @@ fn align_row(ui: &mut Ui, ed: &mut Editor, _ids: &[NodeId]) {
     });
 }
 
-fn geometry(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+/// Position: alignment, X and Y, and the constraints a child of a frame resizes by.
+fn position(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+    section_header(ui, "Position", |_| {});
+    align_row(ui, ed);
     if ids.len() == 1 {
         let r = first.rect;
-        ui.horizontal(|ui| {
-            if let Some(v) = num_field(ui, ed, "X  ", r.x, 1.0, f64::MIN..=f64::MAX, 92.0) {
+        grid_row(ui, |ui| {
+            let w = cols(ui, 2);
+            if let Some(v) = num_field(ui, ed, "X", r.x, 1.0, f64::MIN..=f64::MAX, w) {
                 apply(ed, "x", ids, |n| n.rect.x = v);
             }
-            if let Some(v) = num_field(ui, ed, "Y  ", r.y, 1.0, f64::MIN..=f64::MAX, 92.0) {
+            if let Some(v) = num_field(ui, ed, "Y", r.y, 1.0, f64::MIN..=f64::MAX, w) {
                 apply(ed, "y", ids, |n| n.rect.y = v);
             }
         });
-        ui.horizontal(|ui| {
-            if let Some(v) = num_field(ui, ed, "W  ", r.w, 1.0, 0.0..=1e6, 92.0) {
+    }
+    let parent = first.parent.and_then(|p| ed.doc.get(p)).cloned();
+    let in_auto = parent.as_ref().is_some_and(|p| p.layout.is_some());
+    let constrained =
+        parent.as_ref().is_some_and(|p| p.is_frame()) && (!in_auto || first.layout_child.absolute);
+    if constrained {
+        let opts_h = [
+            (Constraint::Min, "Left"),
+            (Constraint::Max, "Right"),
+            (Constraint::Stretch, "Left & right"),
+            (Constraint::Center, "Center"),
+            (Constraint::Scale, "Scale"),
+        ];
+        let opts_v = [
+            (Constraint::Min, "Top"),
+            (Constraint::Max, "Bottom"),
+            (Constraint::Stretch, "Top & bottom"),
+            (Constraint::Center, "Center"),
+            (Constraint::Scale, "Scale"),
+        ];
+        caption(ui, "Constraints");
+        grid_row(ui, |ui| {
+            let w = cols(ui, 2);
+            if let Some(v) = combo(ui, "con-h", first.layout_child.constraints.h, &opts_h, w) {
+                apply(ed, "layout", ids, |n| n.layout_child.constraints.h = v);
+            }
+            if let Some(v) = combo(ui, "con-v", first.layout_child.constraints.v, &opts_v, w) {
+                apply(ed, "layout", ids, |n| n.layout_child.constraints.v = v);
+            }
+        });
+    }
+}
+
+/// A small secondary caption above a row, for controls without room for an inline label.
+fn caption(ui: &mut Ui, text: &str) {
+    ui.label(
+        RichText::new(text)
+            .size(theme::SECONDARY)
+            .color(theme::pal(ui).secondary),
+    );
+}
+
+/// Layout, as in Figma UI3: auto layout (direction, alignment, gap, padding) when the frame
+/// has it, then size, resizing, shape parameters and clipping. "+" adds auto layout to any
+/// selection (a frame gets it directly; other layers are wrapped in a new frame).
+fn layout_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+    let auto = (ids.len() == 1).then_some(first.layout).flatten();
+    let title = if auto.is_some() {
+        "Auto layout"
+    } else {
+        "Layout"
+    };
+    section_header(ui, title, |ui| {
+        if auto.is_some() {
+            if add_remove(ui, false, "Remove auto layout (⌥⇧A)") {
+                ed.remove_auto_layout();
+            }
+        } else if add_remove(ui, true, "Add auto layout (⇧A)") {
+            ed.add_auto_layout();
+        }
+    });
+    if let Some(l) = auto {
+        auto_layout_direction(ui, ed, ids, &l);
+    }
+    if ids.len() == 1 {
+        let r = first.rect;
+        grid_row(ui, |ui| {
+            let w = cols(ui, 2);
+            if let Some(v) = num_field(ui, ed, "W", r.w, 1.0, 0.0..=1e6, w) {
                 resize(ed, ids[0], v2(v, r.h));
             }
             let text = matches!(first.kind, NodeKind::Text { .. });
             ui.add_enabled_ui(!text, |ui| {
-                if let Some(v) = num_field(ui, ed, "H  ", r.h, 1.0, 0.0..=1e6, 92.0) {
+                if let Some(v) = num_field(ui, ed, "H", r.h, 1.0, 0.0..=1e6, w) {
                     resize(ed, ids[0], v2(r.w, v));
                 }
             });
         });
     }
-    // Shape parameters.
+    child_layout(ui, ed, ids, first);
     match first.kind {
         NodeKind::Polygon { sides } => {
-            row(ui, "Sides", |ui| {
-                if let Some(v) = num_field(ui, ed, "", sides as f64, 0.1, 3.0..=60.0, 60.0) {
+            grid_row(ui, |ui| {
+                let w = cols(ui, 2);
+                if let Some(v) = num_field(ui, ed, "Sides", sides as f64, 0.1, 3.0..=60.0, w) {
                     apply(ed, "sides", ids, |n| {
                         if let NodeKind::Polygon { sides } = &mut n.kind {
                             *sides = v.round() as u32;
@@ -742,16 +1040,16 @@ fn geometry(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             });
         }
         NodeKind::Star { points, inner } => {
-            ui.horizontal(|ui| {
-                if let Some(v) = num_field(ui, ed, "Points ", points as f64, 0.1, 3.0..=60.0, 92.0)
-                {
+            grid_row(ui, |ui| {
+                let w = cols(ui, 2);
+                if let Some(v) = num_field(ui, ed, "Points", points as f64, 0.1, 3.0..=60.0, w) {
                     apply(ed, "points", ids, |n| {
                         if let NodeKind::Star { points, .. } = &mut n.kind {
                             *points = v.round() as u32;
                         }
                     });
                 }
-                if let Some(v) = num_field(ui, ed, "Ratio ", inner * 100.0, 0.5, 1.0..=100.0, 92.0)
+                if let Some(v) = num_input(ui, ed, "Ratio", "%", inner * 100.0, 0.5, 1.0..=100.0, w)
                 {
                     apply(ed, "ratio", ids, |n| {
                         if let NodeKind::Star { inner, .. } = &mut n.kind {
@@ -763,54 +1061,8 @@ fn geometry(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         }
         _ => {}
     }
-    if matches!(
-        first.kind,
-        NodeKind::Rect | NodeKind::Frame { .. } | NodeKind::Polygon { .. } | NodeKind::Star { .. }
-    ) {
-        let per_corner = first.style.radii.is_some();
-        ui.horizontal(|ui| {
-            if !per_corner {
-                picker::field(ui, ed, ids, first, "borderRadius", 92.0, |ui, ed| {
-                    if let Some(v) = num_field(
-                        ui,
-                        ed,
-                        "Radius  ",
-                        first.style.corner_radius,
-                        0.5,
-                        0.0..=1e4,
-                        92.0,
-                    ) {
-                        apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
-                            n.style.corner_radius = v
-                        });
-                    }
-                });
-            } else {
-                let rr = first.style.corner_radii();
-                for (i, p) in ["TL", "TR", "BR", "BL"].iter().enumerate() {
-                    if let Some(v) =
-                        num_field(ui, ed, &format!("{p} "), rr[i], 0.5, 0.0..=1e4, 46.0)
-                    {
-                        apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
-                            let mut r = n.style.corner_radii();
-                            r[i] = v;
-                            n.style.radii = Some(r);
-                        });
-                    }
-                }
-            }
-            if matches!(first.kind, NodeKind::Rect | NodeKind::Frame { .. })
-                && icon_btn(ui, theme::Icon::Corners, per_corner, "Independent corners")
-            {
-                apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
-                    n.style.radii = if n.style.radii.is_some() {
-                        None
-                    } else {
-                        Some([n.style.corner_radius; 4])
-                    }
-                });
-            }
-        });
+    if let Some(l) = auto {
+        auto_layout(ui, ed, ids, first, &l);
     }
     if let NodeKind::Frame { clip } = first.kind {
         let mut c = clip;
@@ -844,32 +1096,35 @@ fn resize(ed: &mut Editor, id: NodeId, size: crate::geom::V2) {
     ed.commit();
 }
 
+/// Fixed / Hug / Fill per axis, and whether the layer opts out of its parent's auto layout.
 fn child_layout(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let parent = first.parent.and_then(|p| ed.doc.get(p)).cloned();
     let in_auto = parent.as_ref().is_some_and(|p| p.layout.is_some());
-    let sizing_opts_for = |axis: usize| -> Vec<(Sizing, &'static str)> {
-        let mut v = vec![(Sizing::Fixed, "Fixed")];
-        if first.layout.is_some() || matches!(first.kind, NodeKind::Text { .. }) {
-            v.push((Sizing::Hug, "Hug"));
-        }
-        if in_auto && !first.layout_child.absolute {
-            v.push((Sizing::Fill, "Fill"));
-        }
-        let _ = axis;
-        v
-    };
+    let mut opts = vec![(Sizing::Fixed, "Fixed")];
+    if first.layout.is_some() || matches!(first.kind, NodeKind::Text { .. }) {
+        opts.push((Sizing::Hug, "Hug"));
+    }
+    if in_auto && !first.layout_child.absolute {
+        opts.push((Sizing::Fill, "Fill"));
+    }
     let show_sizing = first.layout.is_some() || (in_auto && !first.layout_child.absolute);
     if show_sizing {
-        ui.horizontal(|ui| {
-            for (axis, label) in [(0usize, "W"), (1, "H")] {
-                ui.label(RichText::new(label).color(theme::pal(ui).secondary));
-                let opts = sizing_opts_for(axis);
+        caption(ui, "Resizing");
+        grid_row(ui, |ui| {
+            let w = cols(ui, 2);
+            for axis in 0..2 {
+                let axis_opts: Vec<(Sizing, String)> = opts
+                    .iter()
+                    .map(|(s, l)| (*s, format!("{} {l}", ["W", "H"][axis])))
+                    .collect();
+                let axis_opts: Vec<(Sizing, &str)> =
+                    axis_opts.iter().map(|(s, l)| (*s, l.as_str())).collect();
                 if let Some(v) = combo(
                     ui,
                     &format!("sizing{axis}"),
                     first.layout_child.sizing[axis],
-                    &opts,
-                    66.0,
+                    &axis_opts,
+                    w,
                 ) {
                     apply(ed, "layout", ids, |n| {
                         n.layout_child.sizing[axis] = v;
@@ -889,127 +1144,226 @@ fn child_layout(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             apply(ed, "layout", ids, |n| n.layout_child.absolute = abs);
         }
     }
-    let constrained =
-        parent.as_ref().is_some_and(|p| p.is_frame()) && (!in_auto || first.layout_child.absolute);
-    if constrained {
-        let opts_h = [
-            (Constraint::Min, "Left"),
-            (Constraint::Max, "Right"),
-            (Constraint::Stretch, "Left & right"),
-            (Constraint::Center, "Center"),
-            (Constraint::Scale, "Scale"),
-        ];
-        let opts_v = [
-            (Constraint::Min, "Top"),
-            (Constraint::Max, "Bottom"),
-            (Constraint::Stretch, "Top & bottom"),
-            (Constraint::Center, "Center"),
-            (Constraint::Scale, "Scale"),
-        ];
-        row(ui, "Constraints", |ui| {
-            if let Some(v) = combo(ui, "con-h", first.layout_child.constraints.h, &opts_h, 74.0) {
-                apply(ed, "layout", ids, |n| n.layout_child.constraints.h = v);
-            }
-            if let Some(v) = combo(ui, "con-v", first.layout_child.constraints.v, &opts_v, 74.0) {
-                apply(ed, "layout", ids, |n| n.layout_child.constraints.v = v);
-            }
-        });
-    }
 }
 
-fn auto_layout(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
-    separator(ui);
-    ui.horizontal(|ui| {
-        ui.label(title_text("Auto layout"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if first.layout.is_some() {
-                if ui
-                    .small_button("−")
-                    .on_hover_text("Remove auto layout (⌥⇧A)")
-                    .clicked()
-                {
-                    ed.remove_auto_layout();
-                }
-            } else if ui
-                .small_button("+")
-                .on_hover_text("Add auto layout (⇧A)")
-                .clicked()
-            {
-                ed.add_auto_layout();
-            }
-        });
+fn set_layout(ed: &mut Editor, ids: &[NodeId], f: impl Fn(&mut AutoLayout)) {
+    apply(ed, "layout", ids, |n| {
+        if let Some(l) = &mut n.layout {
+            f(l);
+        }
     });
-    let Some(l) = first.layout else { return };
-    let set = |ed: &mut Editor, f: &dyn Fn(&mut AutoLayout)| {
-        apply(ed, "layout", ids, |n| {
-            if let Some(l) = &mut n.layout {
-                f(l);
-            }
-        });
-    };
-    // Gap and padding can follow spacing tokens; a value typed by hand unlinks them.
-    let set_linked = |ed: &mut Editor, prop: &str, f: &dyn Fn(&mut AutoLayout)| {
-        apply_unlinking(ed, "layout", ids, &[prop], |n| {
-            if let Some(l) = &mut n.layout {
-                f(l);
-            }
-        });
-    };
+}
+
+/// Gap and padding can follow spacing tokens; a value typed by hand unlinks them.
+fn set_layout_linked(ed: &mut Editor, ids: &[NodeId], prop: &str, f: impl Fn(&mut AutoLayout)) {
+    apply_unlinking(ed, "layout", ids, &[prop], |n| {
+        if let Some(l) = &mut n.layout {
+            f(l);
+        }
+    });
+}
+
+/// Flow direction and wrapping, the first row of an auto layout frame.
+fn auto_layout_direction(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], l: &AutoLayout) {
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let vertical = l.direction == Direction::Vertical;
+        if icon_btn(ui, theme::Icon::ArrowDown, vertical, "Vertical layout") {
+            set_layout(ed, ids, |l| l.direction = Direction::Vertical);
+        }
         if icon_btn(
             ui,
             theme::Icon::ArrowRight,
-            l.direction == Direction::Horizontal,
-            "Horizontal",
+            !vertical && !l.wrap,
+            "Horizontal layout",
         ) {
-            set(ed, &|l| l.direction = Direction::Horizontal);
-        }
-        if icon_btn(
-            ui,
-            theme::Icon::ArrowDown,
-            l.direction == Direction::Vertical,
-            "Vertical",
-        ) {
-            set(ed, &|l| l.direction = Direction::Vertical);
-        }
-        if icon_btn(ui, theme::Icon::Wrap, l.wrap, "Wrap") {
-            set(ed, &|l| l.wrap = !l.wrap);
-        }
-        ui.add_space(6.0);
-        ui.add_enabled_ui(!l.gap_auto, |ui| {
-            picker::field(ui, ed, ids, first, "gap", 70.0, |ui, ed| {
-                if let Some(v) = num_field(ui, ed, "Gap ", l.gap, 0.5, -1e4..=1e4, 70.0) {
-                    set_linked(ed, "gap", &|l| l.gap = v);
-                }
+            set_layout(ed, ids, |l| {
+                l.direction = Direction::Horizontal;
+                l.wrap = false;
             });
-        });
-        if icon_btn(ui, theme::Icon::SpaceBetween, l.gap_auto, "Space between") {
-            set(ed, &|l| l.gap_auto = !l.gap_auto);
+        }
+        if icon_btn(ui, theme::Icon::Wrap, !vertical && l.wrap, "Wrap") {
+            set_layout(ed, ids, |l| {
+                l.direction = Direction::Horizontal;
+                l.wrap = true;
+            });
         }
     });
-    ui.horizontal(|ui| {
-        let w = 4.0 * 44.0 + 3.0 * ui.spacing().item_spacing.x;
-        picker::field(ui, ed, ids, first, "padding", w, |ui, ed| {
-            for (i, p) in ["T ", "R ", "B ", "L "].iter().enumerate() {
-                if let Some(v) = num_field(ui, ed, p, l.padding[i], 0.5, 0.0..=1e4, 44.0) {
-                    set_linked(ed, "padding", &|l| l.padding[i] = v);
+}
+
+/// Alignment, gap and padding of an auto layout frame.
+fn auto_layout(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, l: &AutoLayout) {
+    let l = *l;
+    // Alignment grid on the left; gap and row gap stacked on the right.
+    grid_row(ui, |ui| {
+        let grid_w = ALIGN_GRID;
+        if let Some((main, cross)) = align_grid(ui, &l, grid_w) {
+            set_layout(ed, ids, |l| {
+                l.align_main = main;
+                l.align_cross = cross;
+            });
+        }
+        let w = ui.available_width();
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let fw = w - TOKEN_W - FIELD_H - 4.0;
+                ui.add_enabled_ui(!l.gap_auto, |ui| {
+                    picker::field(ui, ed, ids, first, "gap", fw, |ui, ed| {
+                        if let Some(v) = num_field(ui, ed, "Gap", l.gap, 0.5, -1e4..=1e4, fw) {
+                            set_layout_linked(ed, ids, "gap", |l| l.gap = v);
+                        }
+                    });
+                });
+                if icon_btn(
+                    ui,
+                    theme::Icon::SpaceBetween,
+                    l.gap_auto,
+                    "Space between (auto gap)",
+                ) {
+                    set_layout(ed, ids, |l| l.gap_auto = !l.gap_auto);
+                }
+            });
+            if l.wrap {
+                let fw = w - TOKEN_W - FIELD_H - 4.0;
+                if let Some(v) = num_field(ui, ed, "Rows", l.cross_gap, 0.5, -1e4..=1e4, fw) {
+                    set_layout(ed, ids, |l| l.cross_gap = v);
                 }
             }
         });
     });
-    let opts = [
-        (Align::Start, "Start"),
-        (Align::Center, "Center"),
-        (Align::End, "End"),
-    ];
-    row(ui, "Align", |ui| {
-        if let Some(v) = combo(ui, "al-main", l.align_main, &opts, 64.0) {
-            set(ed, &|l| l.align_main = v);
-        }
-        if let Some(v) = combo(ui, "al-cross", l.align_cross, &opts, 64.0) {
-            set(ed, &|l| l.align_cross = v);
+    // Padding: horizontal and vertical pairs, or all four sides.
+    let [t, r, b, lf] = l.padding;
+    let split_id = ui.id().with(("pad-split", first.id));
+    let split = ui
+        .data(|d| d.get_temp::<bool>(split_id))
+        .unwrap_or(t != b || r != lf);
+    caption(ui, "Padding");
+    grid_row(ui, |ui| {
+        let avail = ui.available_width() - TOKEN_W - FIELD_H - GAP;
+        picker::field(ui, ed, ids, first, "padding", avail, |ui, ed| {
+            if split {
+                let w = ((avail - GAP * 3.0) / 4.0).floor();
+                for (i, p) in ["T", "R", "B", "L"].iter().enumerate() {
+                    if let Some(v) = num_field(ui, ed, p, l.padding[i], 0.5, 0.0..=1e4, w) {
+                        set_layout_linked(ed, ids, "padding", |l| l.padding[i] = v);
+                    }
+                }
+            } else {
+                let w = ((avail - GAP) / 2.0).floor();
+                if let Some(v) = num_field(ui, ed, "H", lf, 0.5, 0.0..=1e4, w) {
+                    set_layout_linked(ed, ids, "padding", |l| {
+                        l.padding[1] = v;
+                        l.padding[3] = v;
+                    });
+                }
+                if let Some(v) = num_field(ui, ed, "V", t, 0.5, 0.0..=1e4, w) {
+                    set_layout_linked(ed, ids, "padding", |l| {
+                        l.padding[0] = v;
+                        l.padding[2] = v;
+                    });
+                }
+            }
+        });
+        if icon_btn(ui, theme::Icon::Corners, split, "Padding per side") {
+            ui.data_mut(|d| d.insert_temp(split_id, !split));
         }
     });
+}
+
+/// Side of the square alignment box: two field rows and the space between them.
+const ALIGN_GRID: f32 = FIELD_H * 2.0 + 6.0;
+
+/// Figma's 3×3 alignment box. Columns are horizontal alignment and rows vertical, mapped to
+/// the main and cross axes by the flow direction. Returns the picked (main, cross).
+fn align_grid(ui: &mut Ui, l: &AutoLayout, width: f32) -> Option<(Align, Align)> {
+    const ALIGNS: [Align; 3] = [Align::Start, Align::Center, Align::End];
+    let h = FIELD_H * 2.0 + 6.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+    let p = theme::pal(ui);
+    ui.painter().rect(
+        rect,
+        theme::CONTROL_RADIUS,
+        p.control,
+        egui::Stroke::new(1.0, p.control_border),
+        egui::StrokeKind::Inside,
+    );
+    let vertical = l.direction == Direction::Vertical;
+    let idx = |a: Align| ALIGNS.iter().position(|x| *x == a).unwrap_or(0);
+    let (sel_x, sel_y) = if vertical {
+        (idx(l.align_cross), idx(l.align_main))
+    } else {
+        (idx(l.align_main), idx(l.align_cross))
+    };
+    let inner = rect.shrink(4.0);
+    let cw = inner.width() / 3.0;
+    let ch = inner.height() / 3.0;
+    let mut out = None;
+    for (y, ay) in ALIGNS.into_iter().enumerate() {
+        for (x, ax) in ALIGNS.into_iter().enumerate() {
+            let cell = egui::Rect::from_min_size(
+                inner.min + egui::vec2(cw * x as f32, ch * y as f32),
+                egui::vec2(cw, ch),
+            );
+            let id = ui.id().with(("align-cell", x, y));
+            let r = ui.interact(cell, id, egui::Sense::click());
+            // With space between, the main axis position is set by the gap, so a whole
+            // line of cells is selected.
+            let on = if l.gap_auto {
+                if vertical { x == sel_x } else { y == sel_y }
+            } else {
+                x == sel_x && y == sel_y
+            };
+            let c = cell.center();
+            if on {
+                // Bars hint at the children's arrangement, like Figma's picker.
+                let (bw, bh) = if vertical { (8.0, 2.5) } else { (2.5, 8.0) };
+                for k in [-1.0f32, 0.0, 1.0] {
+                    let off = if vertical {
+                        egui::vec2(0.0, k * 3.5)
+                    } else {
+                        egui::vec2(k * 3.5, 0.0)
+                    };
+                    ui.painter().rect_filled(
+                        egui::Rect::from_center_size(c + off, egui::vec2(bw, bh)),
+                        1.0,
+                        theme::accent(),
+                    );
+                }
+            } else {
+                let col = if r.hovered() { p.text } else { p.tertiary };
+                ui.painter().circle_filled(c, 1.5, col);
+            }
+            let r = r.on_hover_text(match (y, x) {
+                (0, 0) => "Top left",
+                (0, 1) => "Top center",
+                (0, 2) => "Top right",
+                (1, 0) => "Left",
+                (1, 1) => "Center",
+                (1, 2) => "Right",
+                (2, 0) => "Bottom left",
+                (2, 1) => "Bottom center",
+                _ => "Bottom right",
+            });
+            if r.clicked() {
+                out = Some(if vertical { (ay, ax) } else { (ax, ay) });
+            }
+        }
+    }
+    out
+}
+
+/// The "+" / "−" button at the right of a section header.
+fn add_remove(ui: &mut Ui, add: bool, tip: &str) -> bool {
+    let icon = if add {
+        theme::Icon::Plus
+    } else {
+        theme::Icon::Minus
+    };
+    theme::icon_button(ui, icon, FIELD_H, false)
+        .on_hover_text(tip)
+        .clicked()
 }
 
 fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
@@ -1021,7 +1375,8 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     };
     let editing_range = ed.text_selection().is_some();
     ui.horizontal(|ui| {
-        ui.label(title_text("Text"));
+        ui.set_min_height(FIELD_H);
+        ui.label(title_text("Typography"));
         if editing_range {
             ui.label(
                 RichText::new("selection")
@@ -1031,21 +1386,48 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         }
     });
     let cs = ed.current_char_style();
-    ui.horizontal(|ui| {
-        let size = cs.map_or(*font_size, |c| c.size);
-        picker::field(ui, ed, ids, first, "fontSize", 80.0, |ui, ed| {
-            if let Some(v) = num_field(ui, ed, "Size ", size, 0.5, 1.0..=1000.0, 80.0) {
-                ed.style_text("font size", |s| s.size = Some(v));
-            }
-        });
+    grid_row(ui, |ui| {
+        let w = ui.available_width() - TOKEN_W;
         let c = cs.map(|c| c.color).unwrap_or(Color::INK);
-        picker::field(ui, ed, ids, first, "color", 72.0, |ui, ed| {
-            if let Some(nc) = color_button(ui, ed, c) {
+        picker::field(ui, ed, ids, first, "color", w, |ui, ed| {
+            if let Some(nc) = color_chip(ui, ed, c, w, None).color {
                 ed.style_text("color", |s| s.color = Some(nc));
             }
         });
     });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        let size = cs.map_or(*font_size, |c| c.size);
+        picker::field(ui, ed, ids, first, "fontSize", w - TOKEN_W, |ui, ed| {
+            if let Some(v) = num_field(ui, ed, "Size", size, 0.5, 1.0..=1000.0, w - TOKEN_W) {
+                ed.style_text("font size", |s| s.size = Some(v));
+            }
+        });
+        let lh = first.text_style.line_height.unwrap_or(0.0) * 100.0;
+        if let Some(v) = num_input(ui, ed, "Line", "%", lh, 1.0, 0.0..=1000.0, w) {
+            apply(ed, "line height", ids, |n| {
+                n.text_style.line_height = (v > 0.0).then_some(v / 100.0)
+            });
+        }
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = num_field(
+            ui,
+            ed,
+            "Letter",
+            first.text_style.letter_spacing,
+            0.1,
+            -50.0..=200.0,
+            w,
+        ) {
+            apply(ed, "letter spacing", ids, |n| {
+                n.text_style.letter_spacing = v
+            });
+        }
+    });
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         picker::field(ui, ed, ids, first, "fontWeight", 72.0, |ui, ed| {
             if icon_toggle(ui, "B", cs.is_some_and(|c| c.bold), "Bold (⌘B)") {
                 ed.toggle_bold();
@@ -1060,8 +1442,7 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         if icon_toggle(ui, "S", cs.is_some_and(|c| c.strike), "Strikethrough (⌘⇧X)") {
             ed.toggle_strike();
         }
-    });
-    ui.horizontal(|ui| {
+        ui.add_space(GAP);
         for (a, ic) in [
             (TextAlign::Left, theme::Icon::AlignLeft),
             (TextAlign::Center, theme::Icon::AlignHCenter),
@@ -1074,26 +1455,6 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
                     }
                 });
             }
-        }
-        ui.add_space(6.0);
-        let lh = first.text_style.line_height.unwrap_or(0.0) * 100.0;
-        if let Some(v) = num_field(ui, ed, "LH ", lh, 1.0, 0.0..=1000.0, 64.0) {
-            apply(ed, "line height", ids, |n| {
-                n.text_style.line_height = (v > 0.0).then_some(v / 100.0)
-            });
-        }
-        if let Some(v) = num_field(
-            ui,
-            ed,
-            "LS ",
-            first.text_style.letter_spacing,
-            0.1,
-            -50.0..=200.0,
-            60.0,
-        ) {
-            apply(ed, "letter spacing", ids, |n| {
-                n.text_style.letter_spacing = v
-            });
         }
     });
     if ids.len() == 1 && ed.text_edit.is_none() {
@@ -1120,18 +1481,15 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
 
 fn fills(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let fills = first.style.fills.clone();
-    ui.horizontal(|ui| {
-        ui.label(title_text("Fill"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("+").on_hover_text("Add fill").clicked() {
-                let c = fills
-                    .last()
-                    .map_or(Color::rgb(0xd9, 0xd9, 0xd9), |p| p.preview_color());
-                apply_unlinking(ed, "fills", ids, &["background"], |n| {
-                    n.style.fills.push(Paint::solid(c))
-                });
-            }
-        });
+    section_header(ui, "Fill", |ui| {
+        if add_remove(ui, true, "Add fill") {
+            let c = fills
+                .last()
+                .map_or(Color::rgb(0xd9, 0xd9, 0xd9), |p| p.preview_color());
+            apply_unlinking(ed, "fills", ids, &["background"], |n| {
+                n.style.fills.push(Paint::solid(c))
+            });
+        }
     });
     // Top fill first, as in Figma.
     for i in (0..fills.len()).rev() {
@@ -1149,7 +1507,7 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
             }
         });
     };
-    ui.horizontal(|ui| {
+    grid_row(ui, |ui| {
         let kinds = [("Solid", 0u8), ("Linear", 1), ("Radial", 2), ("Image", 3)];
         let cur = match p {
             Paint::Solid { .. } => 0,
@@ -1158,7 +1516,27 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
             Paint::Image { .. } => 3,
         };
         let opts: Vec<(u8, &str)> = kinds.iter().map(|(l, k)| (*k, *l)).collect();
-        if let Some(k) = combo(ui, "kind", cur, &opts, 62.0) {
+        let mut picked = None;
+        if let Paint::Solid { color } = p {
+            // A color token sets the whole fill list, so it is offered for a single fill.
+            let token = first.style.fills.len() == 1;
+            let w = ui.available_width() - FIELD_H - GAP - if token { TOKEN_W } else { 0.0 };
+            let mut solid = |ui: &mut Ui, ed: &mut Editor| {
+                let e = color_chip(ui, ed, *color, w, Some(cur));
+                if let Some(c) = e.color {
+                    set(ed, Paint::solid(c));
+                }
+                picked = e.kind;
+            };
+            if token {
+                picker::field(ui, ed, ids, first, "backgroundColor", w, &mut solid);
+            } else {
+                solid(ui, ed);
+            }
+        } else {
+            picked = combo(ui, "kind", cur, &opts, 72.0);
+        }
+        if let Some(k) = picked {
             let c = p.preview_color();
             let np = match k {
                 0 => Paint::solid(c),
@@ -1172,50 +1550,34 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
             set(ed, np);
             return;
         }
-        match p {
-            Paint::Solid { color } => {
-                let solid = |ui: &mut Ui, ed: &mut Editor| {
-                    if let Some(c) = color_button(ui, ed, *color) {
-                        set(ed, Paint::solid(c));
-                    }
-                    ui.label(RichText::new(color.to_hex()).monospace().weak());
-                };
-                // A color token sets the whole fill list, so it is offered for a single fill.
-                if first.style.fills.len() == 1 {
-                    picker::field(ui, ed, ids, first, "backgroundColor", 110.0, solid);
-                } else {
-                    solid(ui, ed);
-                }
+        if let Paint::Image {
+            mode,
+            opacity,
+            asset,
+        } = p
+        {
+            let modes = [
+                (ImageMode::Fill, "Fill"),
+                (ImageMode::Fit, "Fit"),
+                (ImageMode::Stretch, "Stretch"),
+                (ImageMode::Tile, "Tile"),
+            ];
+            if let Some(m) = combo(ui, "mode", *mode, &modes, 62.0) {
+                set(
+                    ed,
+                    Paint::Image {
+                        asset: asset.clone(),
+                        mode: m,
+                        opacity: *opacity,
+                    },
+                );
             }
-            Paint::Image {
-                mode,
-                opacity,
-                asset,
-            } => {
-                let modes = [
-                    (ImageMode::Fill, "Fill"),
-                    (ImageMode::Fit, "Fit"),
-                    (ImageMode::Stretch, "Stretch"),
-                    (ImageMode::Tile, "Tile"),
-                ];
-                if let Some(m) = combo(ui, "mode", *mode, &modes, 62.0) {
-                    set(
-                        ed,
-                        Paint::Image {
-                            asset: asset.clone(),
-                            mode: m,
-                            opacity: *opacity,
-                        },
-                    );
-                }
-                if ui.small_button("Replace…").clicked() {
-                    ed.requests.push(AppRequest::ImageFill(ids.to_vec(), i));
-                }
+            if ui.small_button("Replace…").clicked() {
+                ed.requests.push(AppRequest::ImageFill(ids.to_vec(), i));
             }
-            _ => {}
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("−").on_hover_text("Remove fill").clicked() {
+            if add_remove(ui, false, "Remove fill") {
                 apply_unlinking(ed, "fills", ids, &["background"], |n| {
                     if i < n.style.fills.len() {
                         n.style.fills.remove(i);
@@ -1296,24 +1658,25 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
 
 fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let s = &first.style;
-    ui.horizontal(|ui| {
-        ui.label(title_text("Stroke"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if s.stroke.is_some() {
-                if ui.small_button("−").clicked() {
-                    apply(ed, "stroke", ids, |n| n.style.stroke = None);
-                }
-            } else if ui.small_button("+").clicked() {
-                apply(ed, "stroke", ids, |n| n.style.stroke = Some(Color::INK));
+    section_header(ui, "Stroke", |ui| {
+        if s.stroke.is_some() {
+            if add_remove(ui, false, "Remove stroke") {
+                apply(ed, "stroke", ids, |n| n.style.stroke = None);
             }
-        });
+        } else if add_remove(ui, true, "Add stroke") {
+            apply(ed, "stroke", ids, |n| n.style.stroke = Some(Color::INK));
+        }
     });
     let Some(c) = s.stroke else { return };
-    ui.horizontal(|ui| {
-        if let Some(nc) = color_button(ui, ed, c) {
+    grid_row(ui, |ui| {
+        let w = ui.available_width();
+        if let Some(nc) = color_chip(ui, ed, c, w, None).color {
             apply(ed, "stroke", ids, |n| n.style.stroke = Some(nc));
         }
-        if let Some(v) = num_field(ui, ed, "W ", s.stroke_width, 0.1, 0.0..=500.0, 64.0) {
+    });
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        if let Some(v) = num_field(ui, ed, "Weight", s.stroke_width, 0.1, 0.0..=500.0, w) {
             apply(ed, "stroke width", ids, |n| n.style.stroke_width = v);
         }
         let al = [
@@ -1321,24 +1684,25 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             (StrokeAlign::Center, "Center"),
             (StrokeAlign::Outside, "Outside"),
         ];
-        if let Some(v) = combo(ui, "salign", s.stroke_align, &al, 64.0) {
+        if let Some(v) = combo(ui, "salign", s.stroke_align, &al, w) {
             apply(ed, "stroke align", ids, |n| n.style.stroke_align = v);
         }
     });
-    ui.horizontal(|ui| {
+    grid_row(ui, |ui| {
+        let w = cols(ui, 3);
         let dash_kind = match s.dash.as_slice() {
             [] => 0u8,
             [a, _] if *a <= 2.0 => 2,
             _ => 1,
         };
         let dashes = [(0u8, "Solid"), (1, "Dashed"), (2, "Dotted")];
-        if let Some(k) = combo(ui, "dash", dash_kind, &dashes, 64.0) {
-            let w = s.stroke_width.max(1.0);
+        if let Some(k) = combo(ui, "dash", dash_kind, &dashes, w) {
+            let sw = s.stroke_width.max(1.0);
             apply(ed, "dash", ids, |n| {
                 n.style.dash = match k {
                     0 => vec![],
-                    1 => vec![w * 4.0, w * 3.0],
-                    _ => vec![w.min(2.0), w * 2.5],
+                    1 => vec![sw * 4.0, sw * 3.0],
+                    _ => vec![sw.min(2.0), sw * 2.5],
                 };
                 if k == 2 {
                     n.style.cap = Cap::Round;
@@ -1350,7 +1714,7 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             (Cap::Round, "Round"),
             (Cap::Square, "Square"),
         ];
-        if let Some(v) = combo(ui, "cap", s.cap, &caps, 60.0) {
+        if let Some(v) = combo(ui, "cap", s.cap, &caps, w) {
             apply(ed, "cap", ids, |n| n.style.cap = v);
         }
         let joins = [
@@ -1358,30 +1722,76 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             (Join::Round, "Round"),
             (Join::Bevel, "Bevel"),
         ];
-        if let Some(v) = combo(ui, "join", s.join, &joins, 60.0) {
+        if let Some(v) = combo(ui, "join", s.join, &joins, w) {
             apply(ed, "join", ids, |n| n.style.join = v);
         }
     });
 }
 
-fn layer(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
-    ui.label(title_text("Layer"));
-    ui.horizontal(|ui| {
+/// Appearance, as in Figma UI3: opacity and blend mode, then corner radius.
+fn appearance(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
+    section_header(ui, "Appearance", |_| {});
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        let op = first.style.opacity * 100.0;
+        if let Some(v) = num_input(ui, ed, "Opacity", "%", op, 0.5, 0.0..=100.0, w) {
+            apply(ed, "opacity", ids, |n| n.style.opacity = v / 100.0);
+        }
         let opts: Vec<(BlendMode, &str)> = BlendMode::ALL.iter().map(|b| (*b, b.label())).collect();
-        if let Some(v) = combo(ui, "blend", first.style.blend, &opts, 96.0) {
+        if let Some(v) = combo(ui, "blend", first.style.blend, &opts, w) {
             apply(ed, "blend", ids, |n| n.style.blend = v);
         }
-        let mut op = first.style.opacity * 100.0;
-        let r = ui.add_sized(
-            egui::vec2(70.0, 20.0),
-            egui::DragValue::new(&mut op)
-                .range(0.0..=100.0)
-                .suffix("%")
-                .speed(0.5),
-        );
-        if r.changed() {
-            apply(ed, "opacity", ids, |n| n.style.opacity = op / 100.0);
-        }
-        seal_on_release(ed, &r);
     });
+    if !matches!(
+        first.kind,
+        NodeKind::Rect | NodeKind::Frame { .. } | NodeKind::Polygon { .. } | NodeKind::Star { .. }
+    ) {
+        return;
+    }
+    let corners_btn = matches!(first.kind, NodeKind::Rect | NodeKind::Frame { .. });
+    let per_corner = first.style.radii.is_some();
+    grid_row(ui, |ui| {
+        let w = cols(ui, 2);
+        ui.add_enabled_ui(!per_corner, |ui| {
+            picker::field(ui, ed, ids, first, "borderRadius", w, |ui, ed| {
+                if let Some(v) = num_field(
+                    ui,
+                    ed,
+                    "Radius",
+                    first.style.corner_radius,
+                    0.5,
+                    0.0..=1e4,
+                    w,
+                ) {
+                    apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
+                        n.style.corner_radius = v
+                    });
+                }
+            });
+        });
+        if corners_btn && icon_btn(ui, theme::Icon::Corners, per_corner, "Independent corners") {
+            apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
+                n.style.radii = if n.style.radii.is_some() {
+                    None
+                } else {
+                    Some([n.style.corner_radius; 4])
+                }
+            });
+        }
+    });
+    if per_corner {
+        let rr = first.style.corner_radii();
+        grid_row(ui, |ui| {
+            let w = cols(ui, 4);
+            for (i, p) in ["TL", "TR", "BR", "BL"].iter().enumerate() {
+                if let Some(v) = num_field(ui, ed, p, rr[i], 0.5, 0.0..=1e4, w) {
+                    apply_unlinking(ed, "radius", ids, &["borderRadius"], |n| {
+                        let mut r = n.style.corner_radii();
+                        r[i] = v;
+                        n.style.radii = Some(r);
+                    });
+                }
+            }
+        });
+    }
 }
