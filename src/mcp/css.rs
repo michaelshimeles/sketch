@@ -1742,6 +1742,7 @@ fn apply_border(n: &mut Node, v: &str, fs: f64) -> bool {
     if lower == "none" || lower == "0" {
         n.style.stroke = None;
         n.style.stroke_sides = None;
+        n.style.stroke_side_colors = None;
         return true;
     }
     let mut any = false;

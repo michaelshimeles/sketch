@@ -45,6 +45,7 @@ pub struct App {
     next_repaint: Option<Instant>,
     /// A video recording of a layer in progress.
     recording: Option<crate::io::video::Recorder>,
+    recording_source: Option<(Option<PathBuf>, String)>,
     /// A stopped recording being finished off the UI thread, with its layer name.
     finishing: Option<(crate::io::video::Finishing, String)>,
     #[cfg(target_os = "macos")]
@@ -97,6 +98,7 @@ impl App {
             title: String::new(),
             next_repaint: None,
             recording: None,
+            recording_source: None,
             finishing: None,
             #[cfg(target_os = "macos")]
             menu: None,
@@ -498,6 +500,10 @@ impl App {
                 }
                 self.st.video.start();
                 self.recording = Some(rec);
+                self.recording_source = Some((
+                    self.ed.project_dir.clone(),
+                    self.ed.active_page_id().to_owned(),
+                ));
                 self.ed.status = "Recording…".into();
             }
             Err(e) => {
@@ -518,10 +524,10 @@ impl App {
             return;
         };
         let name = self
-            .ed
-            .page_doc(rec.page)
-            .get(rec.root)
+            .recording_page()
+            .and_then(|page| self.ed.page_doc(page).get(rec.root))
             .map_or(self.st.project_name.clone(), |n| n.name.clone());
+        self.recording_source = None;
         self.finishing = Some((rec.stop(), name));
         self.st.video.stop();
         self.ed.status = "Saving…".into();
@@ -563,19 +569,33 @@ impl App {
         }
     }
 
+    fn recording_page(&self) -> Option<usize> {
+        let (project, page) = self.recording_source.as_ref()?;
+        if project != &self.ed.project_dir {
+            return None;
+        }
+        self.ed.pages.iter().position(|slot| &slot.id == page)
+    }
+
     /// Capture a frame when one is due, and stop at the length cap or when the layer is gone.
     /// Returns when to wake for the next frame.
     fn tick_recording(&mut self) -> Option<Instant> {
         use crate::io::video::Tick;
         let fin = self.poll_finishing();
-        let Some(rec) = self.recording.as_mut() else {
+        if self.recording.is_none() {
             return fin;
+        }
+        let Some(page) = self.recording_page() else {
+            self.stop_recording();
+            return self.poll_finishing().or(fin);
         };
-        let gone = self.ed.page_doc(rec.page).get(rec.root).is_none();
+        let rec = self.recording.as_mut().unwrap();
+        let gone = self.ed.page_doc(page).get(rec.root).is_none();
         let failed = rec.failed();
-        let tick = rec.tick(self.ed.page_doc(rec.page));
+        let tick = rec.tick(self.ed.page_doc(page));
         if let Some(e) = failed {
             self.st.video.abandon();
+            self.recording_source = None;
             if let Some(rec) = self.recording.take() {
                 rec.cancel();
             }

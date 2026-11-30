@@ -590,10 +590,13 @@ fn ui_theme_choice_switches_chrome_and_canvas() {
         Color::rgb(c.r(), c.g(), c.b())
     };
 
+    let clear_canvas = |editor: &mut Editor| {
+        editor.camera.pan = v2(100_000.0, 100_000.0);
+    };
     st.options.theme = ThemeChoice::Light;
-    let light = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, |_| {});
+    let light = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, clear_canvas);
     st.options.theme = ThemeChoice::Dark;
-    let dark = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, |_| {});
+    let dark = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, clear_canvas);
 
     assert!(
         close(light.get_pixel(20, 600).0, sidebar(false), 3),
@@ -609,7 +612,7 @@ fn ui_theme_choice_switches_chrome_and_canvas() {
         } else {
             (scene::CANVAS_BG, scene::GRID_DOT)
         };
-        let p = img.get_pixel(1000, 600).0;
+        let p = img.get_pixel(800, 590).0;
         close(p, bg, 3) || close(p, dot, 4)
     };
     assert!(canvas(&light, false), "light canvas");

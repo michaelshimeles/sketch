@@ -1436,6 +1436,18 @@ fn send_pending(ed: &mut Editor) -> Result<usize, String> {
             continue;
         };
         let mut r = ed.comments.thread(t).unwrap().agent_recipients(i);
+        if r.is_empty()
+            || r.iter().any(|id| {
+                id != comments::ANY_AGENT
+                    && !ed
+                        .comments
+                        .connected_agents
+                        .iter()
+                        .any(|agent| &agent.id == id)
+            })
+        {
+            continue;
+        }
         r.sort();
         let item = (t.clone(), m.clone());
         match groups.iter_mut().find(|(k, _)| *k == r) {
@@ -1443,9 +1455,11 @@ fn send_pending(ed: &mut Editor) -> Result<usize, String> {
             None => groups.push((r, vec![item])),
         }
     }
+    let mut sent = 0;
     for (recipients, mut items) in groups {
-        if recipients.is_empty() {
-            continue;
+        for (thread, message) in &items {
+            ed.comments.set_pending(thread, message, false);
+            sent += 1;
         }
         let (thread_id, message_id) = items.remove(0);
         ed.requests.push(AppRequest::CommentMention {
@@ -1455,10 +1469,7 @@ fn send_pending(ed: &mut Editor) -> Result<usize, String> {
             also: items,
         });
     }
-    for (t, m) in &pending {
-        ed.comments.set_pending(t, m, false);
-    }
-    Ok(pending.len())
+    Ok(sent)
 }
 
 /// "3 comments waiting for Claude Code · Send", over the top of the canvas while comments

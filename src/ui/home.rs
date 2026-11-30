@@ -121,7 +121,13 @@ fn plural(n: u64, unit: &str) -> String {
     }
 }
 
-pub fn draw(ui: &mut Ui, hv: &mut HomeView, translucent: bool, options: &mut crate::options::Options, options_dirty: &mut bool) {
+pub fn draw(
+    ui: &mut Ui,
+    hv: &mut HomeView,
+    translucent: bool,
+    options: &mut crate::options::Options,
+    options_dirty: &mut bool,
+) {
     let p = theme::pal(ui);
     egui::Panel::left("home-sidebar")
         .resizable(false)

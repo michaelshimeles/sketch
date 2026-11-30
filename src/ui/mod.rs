@@ -124,7 +124,13 @@ pub fn draw(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) -> egui::Rect {
         workspace::window_bar(ui, ed, st);
     }
     if let Some(hv) = &mut st.home {
-        home::draw(ui, hv, st.translucent_sidebar, &mut st.options, &mut st.options_dirty);
+        home::draw(
+            ui,
+            hv,
+            st.translucent_sidebar,
+            &mut st.options,
+            &mut st.options_dirty,
+        );
         return egui::Rect::NOTHING;
     }
     sync_layer_page(ed, st);
@@ -896,6 +902,29 @@ fn help(ctx: &egui::Context, st: &mut UiState, canvas: egui::Rect) {
     }
 }
 
+fn theme_button(ui: &mut Ui, options: &mut crate::options::Options, dirty: &mut bool) {
+    use crate::options::ThemeChoice;
+    let dark = ui.visuals().dark_mode;
+    let icon = if dark { Icon::Sun } else { Icon::Moon };
+    let label = if dark {
+        "Use light theme"
+    } else {
+        "Use dark theme"
+    };
+    if theme::icon_button(ui, icon, 24.0, false)
+        .on_hover_text(label)
+        .clicked()
+    {
+        options.theme = if dark {
+            ThemeChoice::Light
+        } else {
+            ThemeChoice::Dark
+        };
+        theme::set_preference(ui.ctx(), options.theme);
+        *dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod layer_icon_tests {
     use super::*;
@@ -983,17 +1012,5 @@ mod layer_icon_tests {
         assert_eq!(shapes(section), None);
         assert_eq!(shapes(auto), None);
         assert_eq!(node_icon(&ed, ed.doc.get(section).unwrap()), Icon::Section);
-    }
-}
-
-fn theme_button(ui: &mut Ui, options: &mut crate::options::Options, dirty: &mut bool) {
-    use crate::options::ThemeChoice;
-    let dark = ui.visuals().dark_mode;
-    let icon = if dark { Icon::Sun } else { Icon::Moon };
-    let label = if dark { "Use light theme" } else { "Use dark theme" };
-    if theme::icon_button(ui, icon, 24.0, false).on_hover_text(label).clicked() {
-        options.theme = if dark { ThemeChoice::Light } else { ThemeChoice::Dark };
-        theme::set_preference(ui.ctx(), options.theme);
-        *dirty = true;
     }
 }

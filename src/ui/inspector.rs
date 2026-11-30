@@ -2080,7 +2080,10 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         },
     );
     if remove {
-        apply(ed, "stroke", ids, |n| n.style.stroke = None);
+        apply(ed, "stroke", ids, |n| {
+            n.style.stroke = None;
+            n.style.stroke_side_colors = None;
+        });
     } else if add || title {
         apply(ed, "stroke", ids, |n| n.style.stroke = Some(Color::INK));
     }

@@ -521,6 +521,8 @@ impl Editor {
     pub fn load(&mut self, doc: Document, camera: Option<Camera>, path: Option<PathBuf>) {
         *self = Editor {
             viewport: self.viewport,
+            me: self.me.clone(),
+            delivery: self.delivery,
             ink_width: self.ink_width,
             ink_smoothing: self.ink_smoothing,
             ink_color: self.ink_color,
@@ -2278,7 +2280,7 @@ impl Editor {
                             &p.roots,
                             &p.world,
                             v2(d, d),
-                            false,
+                            same,
                         );
                         self.selection = ids;
                     }
