@@ -90,7 +90,7 @@ fn m1_home_screen_lists_projects_with_thumbnails() {
     );
     assert_eq!(hv.trash.len(), 1);
 
-    let mut ed = Editor::default();
+    let mut ed = demo::showcase();
     let img = frame::capture(g, &mut ed, &mut st, [1280.0, 800.0], 2.0, |_| {});
     img.save(shot("milestone1_home.png")).unwrap();
     // Thumbnails are drawn: the first card has non-background pixels (the demo frames).
