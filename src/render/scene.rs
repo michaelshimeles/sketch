@@ -204,22 +204,31 @@ impl SceneCache {
         }
         let wr = n.rect.translate(origin);
         let begin = out.len();
+        let mask = if backdrop.is_empty() {
+            Default::default()
+        } else {
+            backdrop_mask(tess, n, wr)
+        };
+        let mask_bounds = super::filters::mesh_bounds(&mask);
+        let reach = super::filters::reach(&n.style.filters);
+        let has_filter = !layer.is_empty();
+        let scope = |bounds: Option<Rect>| super::filters::Scope {
+            mask: mask.clone(),
+            mask_bounds,
+            filters: layer.clone(),
+            backdrop: backdrop.clone(),
+            blend: n.style.blend,
+            clip,
+            // A layer with a `filter` composites at its own opacity; otherwise it stays baked.
+            opacity: if has_filter { n.style.opacity } else { 1.0 },
+            bounds,
+        };
         out.push(Item {
             id,
             pieces: Arc::new(Vec::new()),
             clip,
             blend: BlendMode::Normal,
-            scope: ItemScope::Begin(Arc::new(super::filters::Scope {
-                mask: if backdrop.is_empty() {
-                    Default::default()
-                } else {
-                    backdrop_mask(tess, n, wr)
-                },
-                filters: layer,
-                backdrop,
-                blend: n.style.blend,
-                clip,
-            })),
+            scope: ItemScope::Begin(Arc::new(scope(None))),
         });
         self.walk_node(
             doc,
@@ -237,6 +246,10 @@ impl SceneCache {
             // Nothing visible inside: drop the empty scope.
             out.pop();
         } else {
+            if has_filter {
+                let bounds = content_bounds(&out[begin + 1..]).map(|b| b.inflate(reach));
+                out[begin].scope = ItemScope::Begin(Arc::new(scope(bounds)));
+            }
             out.push(Item {
                 id,
                 pieces: Arc::new(Vec::new()),
@@ -263,7 +276,13 @@ impl SceneCache {
     ) {
         let Some(n) = doc.get(id) else { return };
         let wr = n.rect.translate(origin);
-        let opacity = parent_opacity * n.style.opacity;
+        // A layer with a `filter` leaves its own opacity to the composite (see `Scope`).
+        let own = if scoped && !super::filters::visible(&n.style.filters).is_empty() {
+            1.0
+        } else {
+            n.style.opacity
+        };
+        let opacity = parent_opacity * own;
         let bounds = draw::draw_bounds(n, wr).inflate(super::filters::reach(&n.style.filters));
         let visible = cull.is_none_or(|c| c.intersects(&bounds))
             && clip.is_none_or(|c| c.intersects(&bounds));
@@ -356,6 +375,40 @@ impl SceneCache {
             });
         }
     }
+}
+
+/// World bounds of the items' triangles (nested filtered layers contribute their own grown
+/// bounds), each limited to its clip.
+fn content_bounds(items: &[Item]) -> Option<Rect> {
+    let mut out: Option<Rect> = None;
+    for it in items {
+        let mut add = |r: Rect| {
+            let r = match it.clip {
+                Some(c) => match c.intersection(&r) {
+                    Some(r) => r,
+                    None => return,
+                },
+                None => r,
+            };
+            out = Some(out.map_or(r, |o| o.union(&r)));
+        };
+        match &it.scope {
+            ItemScope::Begin(s) => {
+                if let Some(b) = s.bounds {
+                    add(b);
+                }
+            }
+            ItemScope::End => {}
+            ItemScope::None => {
+                for p in it.pieces.iter() {
+                    if let Some(b) = super::filters::mesh_bounds(&p.mesh) {
+                        add(b);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The layer's shape as a triangle mesh whose vertices sample the filtered backdrop.

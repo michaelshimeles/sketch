@@ -155,6 +155,46 @@ pub struct Scope {
     pub blend: BlendMode,
     /// World clip of the enclosing frames.
     pub clip: Option<Rect>,
+    /// The layer's own opacity, applied when its filtered result composites (as in CSS). 1 when
+    /// the layer has no `filter`: then the opacity stays in its triangles.
+    pub opacity: f64,
+    /// World bounds of the layer and its descendants grown by the `filter` reach. None when the
+    /// layer has no `filter` or draws nothing.
+    pub bounds: Option<Rect>,
+    /// World bounds of `mask`, for the backdrop passes.
+    pub mask_bounds: Option<Rect>,
+}
+
+/// World bounds of a mesh's vertices.
+pub fn mesh_bounds(m: &Mesh) -> Option<Rect> {
+    let mut it = m.vertices.iter();
+    let first = it.next()?;
+    let (mut x0, mut y0, mut x1, mut y1) = (first.pos[0], first.pos[1], first.pos[0], first.pos[1]);
+    for v in it {
+        x0 = x0.min(v.pos[0]);
+        y0 = y0.min(v.pos[1]);
+        x1 = x1.max(v.pos[0]);
+        y1 = y1.max(v.pos[1]);
+    }
+    Some(Rect::new(
+        x0 as f64,
+        y0 as f64,
+        (x1 - x0) as f64,
+        (y1 - y0) as f64,
+    ))
+}
+
+/// The device-px rectangle an offscreen pass covers: `screen` (logical px) clamped to the
+/// viewport and the target, rounded outward with one px of margin. None when nothing is left.
+/// Returns `[x, y, width, height]`.
+pub fn pass_rect(screen: Rect, viewport: Rect, scale: f64, size: [u32; 2]) -> Option<[u32; 4]> {
+    let r = screen.intersection(&viewport)?;
+    let clamp = |v: f64, max: u32| v.clamp(0.0, max as f64);
+    let x0 = clamp((r.x * scale).floor() - 1.0, size[0]);
+    let y0 = clamp((r.y * scale).floor() - 1.0, size[1]);
+    let x1 = clamp((r.right() * scale).ceil() + 1.0, size[0]);
+    let y1 = clamp((r.bottom() * scale).ceil() + 1.0, size[1]);
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
 }
 
 pub type SharedScope = Arc<Scope>;
@@ -197,7 +237,9 @@ fn fs_blur(v: V) -> @location(0) vec4<f32> {
     for (var i = -p.taps; i <= p.taps; i = i + 1) {
         let d = f32(i) * p.step;
         let w = exp(-0.5 * d * d / (p.sigma * p.sigma));
-        acc = acc + w * textureSampleLevel(t, s, v.uv + p.dir * d / size, 0.0);
+        // `b` is the uv box the blur may read: the whole texture, or a backdrop's layer box.
+        let uv = clamp(v.uv + p.dir * d / size, p.b.xy, p.b.zw);
+        acc = acc + w * textureSampleLevel(t, s, uv, 0.0);
         wsum = wsum + w;
     }
     return acc / wsum;
@@ -320,6 +362,7 @@ impl FilterPipes {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pass(
         &self,
         device: &wgpu::Device,
@@ -328,6 +371,7 @@ impl FilterPipes {
         src: &wgpu::TextureView,
         dst: &wgpu::TextureView,
         params: Params,
+        rect: [u32; 4],
     ) {
         let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("filter params"),
@@ -370,21 +414,39 @@ impl FilterPipes {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
+        pass.set_scissor_rect(rect[0], rect[1], rect[2], rect[3]);
         pass.draw(0..3, 0..1);
     }
 
     /// Run `filters` over `src` (a full-size texture), ping-ponging through the two `scratch`
     /// views. Returns the view holding the result: `src` itself when nothing needed drawing.
-    /// `px` is device px per world unit, for the blur radius.
+    /// `px` is device px per world unit, for the blur radius. Every pass draws only inside
+    /// `rect` (device px, see [`pass_rect`]); with `confine`, blurs read only inside it too, so
+    /// a backdrop filter sees only the area under its layer.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         &self,
         device: &wgpu::Device,
         enc: &mut wgpu::CommandEncoder,
         src: &wgpu::TextureView,
+        src_size: [u32; 2],
         scratch: [&wgpu::TextureView; 2],
         filters: &[Filter],
         px: f64,
+        rect: [u32; 4],
+        confine: bool,
     ) -> wgpu::TextureView {
+        let size = [src_size[0] as f32, src_size[1] as f32];
+        let read = if confine {
+            [
+                (rect[0] as f32 + 0.5) / size[0],
+                (rect[1] as f32 + 0.5) / size[1],
+                ((rect[0] + rect[2]) as f32 - 0.5) / size[0],
+                ((rect[1] + rect[3]) as f32 - 0.5) / size[1],
+            ]
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
         let mut cur = src.clone();
         let mut next = 0usize;
         let mut step = |cur: &mut wgpu::TextureView,
@@ -392,7 +454,7 @@ impl FilterPipes {
                         params: Params,
                         enc: &mut wgpu::CommandEncoder| {
             let dst = scratch[next];
-            self.pass(device, enc, pipeline, cur, dst, params);
+            self.pass(device, enc, pipeline, cur, dst, params, rect);
             *cur = dst.clone();
             next ^= 1;
         };
@@ -416,6 +478,7 @@ impl FilterPipes {
                 let stride = (want as f32 / taps as f32).max(1.0);
                 for dir in [[1.0, 0.0], [0.0, 1.0]] {
                     let p = Params {
+                        b: read,
                         dir,
                         sigma,
                         step: stride,
