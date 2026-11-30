@@ -146,12 +146,17 @@ pub enum AppRequest {
     },
     /// Open a file (a comment attachment) in its default app.
     OpenFile(PathBuf),
-    /// Start recording the selected layer to video, at 1x or 2x.
+    /// Start recording the selected layer to video, at 1x or 2x, `fps` frames per second,
+    /// for at most `max_ms`.
     RecordVideo {
         scale: u8,
+        fps: u32,
+        max_ms: i64,
     },
-    /// Stop recording and ask where to save the video.
+    /// Stop recording, finish the file in the background, then ask where to save the video.
     StopVideo,
+    /// Ask again where to save the last recording, after a cancelled save.
+    SaveLastVideo,
 }
 
 #[derive(Debug, Clone)]

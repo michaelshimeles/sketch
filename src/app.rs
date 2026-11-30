@@ -45,6 +45,8 @@ pub struct App {
     next_repaint: Option<Instant>,
     /// A video recording of a layer in progress.
     recording: Option<crate::io::video::Recorder>,
+    /// A stopped recording being finished off the UI thread, with its layer name.
+    finishing: Option<(crate::io::video::Finishing, String)>,
     #[cfg(target_os = "macos")]
     menu: Option<crate::macos::NativeMenu>,
     /// Tool calls from the MCP server, and the server itself (stops when dropped).
@@ -90,6 +92,7 @@ impl App {
             title: String::new(),
             next_repaint: None,
             recording: None,
+            finishing: None,
             #[cfg(target_os = "macos")]
             menu: None,
             mcp: None,
@@ -418,9 +421,9 @@ impl App {
     }
 
     /// Start recording the selected layer to video.
-    fn start_recording(&mut self, scale: u8) {
+    fn start_recording(&mut self, scale: u8, fps: u32, max_ms: i64) {
         use crate::io::video::{self, Recorder};
-        if self.recording.is_some() {
+        if self.recording.is_some() || self.finishing.is_some() {
             return;
         }
         let sel = self.ed.top_selection();
@@ -433,8 +436,17 @@ impl App {
             return;
         };
         let page = self.ed.active_page;
-        match Recorder::start(gpu, self.ed.page_doc(page), page, root, scale as f64) {
+        let settings = video::Settings {
+            scale: scale as f64,
+            fps,
+            max_ms,
+        };
+        match Recorder::start(gpu, self.ed.page_doc(page), page, root, settings) {
             Ok(rec) => {
+                // A new recording replaces the one kept after a cancelled save.
+                if let Some(old) = self.st.video.kept.take() {
+                    let _ = std::fs::remove_file(old.path);
+                }
                 self.st.video.started = Some(Instant::now());
                 self.recording = Some(rec);
                 self.ed.status = "Recording…".into();
@@ -449,7 +461,8 @@ impl App {
         }
     }
 
-    /// Finish the recording and ask where to save it.
+    /// Stop the recording. The file is finished on a background thread; [`Self::poll_finishing`]
+    /// opens the save dialog when it is ready.
     fn stop_recording(&mut self) {
         self.st.video.started = None;
         let Some(rec) = self.recording.take() else {
@@ -460,33 +473,60 @@ impl App {
             .page_doc(rec.page)
             .get(rec.root)
             .map_or(self.st.project_name.clone(), |n| n.name.clone());
-        let tmp = match rec.finish() {
-            Ok(p) => p,
-            Err(e) => {
-                self.error(format!("Recording failed: {e}"));
-                return;
+        self.finishing = Some((rec.stop(), name));
+        self.st.video.saving = true;
+        self.ed.status = "Saving…".into();
+    }
+
+    /// Open the save dialog once a stopped recording is finished.
+    fn poll_finishing(&mut self) -> Option<Instant> {
+        let (f, _) = self.finishing.as_ref()?;
+        let Some(r) = f.poll() else {
+            return Some(Instant::now() + std::time::Duration::from_millis(100));
+        };
+        let (_, name) = self.finishing.take()?;
+        self.st.video.saving = false;
+        match r {
+            Ok(path) => {
+                self.st.video.kept = Some(crate::io::video::Kept { path, name });
+                self.save_last_recording();
             }
+            Err(e) => self.error(format!("Recording failed: {e}")),
+        }
+        None
+    }
+
+    /// Ask where to save the kept recording. Cancelling the dialog keeps the file, and the
+    /// Video section offers "Save last recording…" until a new recording starts.
+    fn save_last_recording(&mut self) {
+        let Some(kept) = self.st.video.kept.clone() else {
+            return;
         };
         let out = rfd::FileDialog::new()
             .add_filter("MP4", &["mp4"])
-            .set_file_name(format!("{}.mp4", crate::project::folder_name(&name)))
+            .set_file_name(format!("{}.mp4", crate::project::folder_name(&kept.name)))
             .save_file()
             .map(|p| with_ext(p, "mp4"));
-        match out {
-            Some(out) => match std::fs::copy(&tmp, &out) {
-                Ok(_) => self.ed.status = format!("Saved {}", out.display()),
-                Err(e) => self.error(format!("Could not save the video: {e}")),
-            },
-            None => self.ed.status = "Recording discarded".into(),
+        match crate::io::video::save_kept(&kept, out.as_deref()) {
+            Ok(true) => {
+                self.ed.status = format!("Saved {}", out.unwrap_or_default().display());
+                self.st.video.kept = None;
+            }
+            Ok(false) => {
+                self.ed.status = "Recording kept: use Save last recording… to save it".into()
+            }
+            Err(e) => self.error(format!("Could not save the video: {e}")),
         }
-        let _ = std::fs::remove_file(&tmp);
     }
 
     /// Capture a frame when one is due, and stop at the length cap or when the layer is gone.
     /// Returns when to wake for the next frame.
     fn tick_recording(&mut self) -> Option<Instant> {
         use crate::io::video::Tick;
-        let rec = self.recording.as_mut()?;
+        let fin = self.poll_finishing();
+        let Some(rec) = self.recording.as_mut() else {
+            return fin;
+        };
         let gone = self.ed.page_doc(rec.page).get(rec.root).is_none();
         let failed = rec.failed();
         let tick = rec.tick(self.ed.page_doc(rec.page));
@@ -500,7 +540,7 @@ impl App {
         }
         if gone || tick == Tick::CapReached {
             self.stop_recording();
-            return None;
+            return Some(Instant::now() + std::time::Duration::from_millis(100));
         }
         self.recording.as_ref().map(|r| r.next_wake())
     }
@@ -738,8 +778,11 @@ impl App {
                     self.export(spec);
                 }
                 AppRequest::Export(spec) => self.export(spec),
-                AppRequest::RecordVideo { scale } => self.start_recording(scale),
+                AppRequest::RecordVideo { scale, fps, max_ms } => {
+                    self.start_recording(scale, fps, max_ms)
+                }
                 AppRequest::StopVideo => self.stop_recording(),
+                AppRequest::SaveLastVideo => self.save_last_recording(),
                 AppRequest::CopyAsPng => {
                     let roots = self.export_roots();
                     let Some(gpu) = self.offscreen() else {

@@ -112,11 +112,21 @@ sketch-rs --import board.excalidraw                                 # new projec
 ### Video export
 
 With one layer selected (usually a frame), the Style panel's Video section has a Record button.
-It captures that layer at 30 fps, at 1x or 2x, while you or an agent keep editing, then Stop asks
-where to save an H.264 `.mp4`. Recordings stop at 60 seconds, and the capture rate drops (30, 20,
-15, 10, 5 fps) rather than stalling the UI when the encoder falls behind. Encoding runs on its own
-thread through the system encoder (AVFoundation), so no encoder is bundled and no ffmpeg is
-needed. This needs macOS; elsewhere the section shows but is disabled.
+Pick 1x or 2x, a frame rate (24, 30 or 60 fps) and a length cap (15 s, 60 s or 5 min). Sketch
+captures the layer while you or an agent keep editing, and the capture rate drops (to 30, 20, 15,
+10, 5 fps, whichever are below your choice) rather than stalling the UI when the encoder falls
+behind. Recording ends at the cap, or when you press Stop.
+
+Stop returns at once. The button reads "Saving…" while the file is finished in the background,
+then a save dialog asks for an H.264 `.mp4`. If you cancel the dialog the recording is kept, and
+the section offers "Save last recording…" until you start a new one.
+
+The video has one fixed size: the union of the layer's drawn bounds (shadows and outlines
+included) over the whole recording, padded to an even number of pixels. If the layer grows
+mid-recording, earlier frames sit on white at their own size and position rather than being
+scaled. Frames are spooled to temporary PNGs while recording and encoded at Stop. Encoding uses
+the system encoder (AVFoundation), so no encoder is bundled and no ffmpeg is needed. This needs
+macOS; elsewhere the section shows but is disabled.
 
 ## AI agents (MCP)
 
