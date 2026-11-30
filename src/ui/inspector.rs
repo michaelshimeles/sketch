@@ -466,6 +466,9 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
             }
             separator(ui);
             export_section(ui, ed, st);
+            // Video export of the selected layer, as in Paper's panel after Export.
+            separator(ui);
+            super::video::video_section(ui, ed, st);
         });
 }
 
