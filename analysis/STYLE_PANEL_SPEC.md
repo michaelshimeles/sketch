@@ -431,5 +431,5 @@ owner.
 | FX2 Shadows | `agent/fix-shadows` | in progress |
 | FX3 Filters | `agent/fix-filters` | in progress |
 | FX4 Guides | `agent/fix-guides` | in progress |
-| FX5 Video | `agent/fix-video` | done (SHA) |
+| FX5 Video | `agent/fix-video` | done (630eafe) |
 | FX6 Integrate | `agent/inspector-layout` | waiting |
