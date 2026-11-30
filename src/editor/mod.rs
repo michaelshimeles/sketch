@@ -126,6 +126,7 @@ pub enum AppRequest {
     CopyAsPng,
     /// Back to the projects home screen.
     Home,
+    RenameProject(String),
     New,
     Open,
     Save,

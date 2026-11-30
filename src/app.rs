@@ -478,7 +478,7 @@ impl App {
                     let n = items.len();
                     self.st.library.library.items.extend(items);
                     self.st.library.dirty = true;
-                    self.st.show_library = true;
+                    self.st.workspace.show_assets();
                     format!("Added {n} item(s) to the library")
                 }),
             "svg" | "excalidraw" | "json" => text().and_then(|t| {
@@ -562,6 +562,17 @@ impl App {
         for req in std::mem::take(&mut self.ed.requests) {
             match req {
                 AppRequest::Home => self.go_home(),
+                AppRequest::RenameProject(name) => {
+                    if let Some(project) = &mut self.session.project {
+                        let old_name = std::mem::replace(&mut project.manifest.name, name);
+                        if let Err(error) = project.write_manifest() {
+                            project.manifest.name = old_name;
+                            self.error(format!("Could not rename project: {error}"));
+                        } else {
+                            self.st.project_name = project.manifest.name.clone();
+                        }
+                    }
+                }
                 AppRequest::CommentMention {
                     recipients,
                     thread_id,

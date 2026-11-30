@@ -122,7 +122,7 @@ pub fn entries(ed: &Editor, st: &UiState) -> Vec<Entry> {
         }
     }
     out.push(Entry {
-        label: if st.show_library {
+        label: if st.workspace.assets_open() {
             "Show layers".into()
         } else {
             "Show library".into()
@@ -190,7 +190,11 @@ pub fn run(ed: &mut Editor, st: &mut UiState, cmd: Command) {
             }
         }
         Command::ToggleLibrary => {
-            st.show_library = !st.show_library;
+            if st.workspace.assets_open() {
+                st.workspace.show_layers();
+            } else {
+                st.workspace.show_assets();
+            }
         }
     }
 }
