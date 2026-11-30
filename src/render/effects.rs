@@ -6,9 +6,10 @@
 
 use super::draw::{self, rgba};
 use super::mesh::{Mesh, Vertex};
+use super::shadow_raster::{self, ShadowImage};
 use super::tess::{Piece, Tess};
 use crate::geom::{Rect, V2, v2};
-use crate::model::{Document, FillRule, Node, NodeKind, Paint, Shadow, ShadowMode, StrokeAlign};
+use crate::model::{Document, FillRule, Node, NodeKind, Paint, Shadow, StrokeAlign};
 use crate::vector::VPath;
 use i_overlay::core::fill_rule::FillRule as OvFill;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -19,6 +20,8 @@ use std::f64::consts::PI;
 const RING_STEPS: usize = 14;
 /// Smallest blur we build rings for; below it the edge is a ~1px feather.
 const MIN_BLUR: f64 = 0.5;
+/// Most grid cells of a chained drop shadow on the canvas.
+const CANVAS_CELLS: usize = 90_000;
 
 // ---------------------------------------------------------------------------------- contours
 
@@ -570,6 +573,20 @@ impl Geo {
         Region::Many(tri.collect())
     }
 
+    /// The shape grown by `spread` (negative shrinks), holes shrinking as the shape grows.
+    /// None when the shape disappears.
+    fn grown(&self, spread: f64) -> Option<Vec<Vec<V2>>> {
+        let mut out = Vec::new();
+        for p in &self.parts {
+            if !p.hole && p.rad + spread <= 0.0 {
+                return None;
+            }
+            let raw = if p.hole { -spread } else { spread };
+            out.push(p.c.ring(raw.max(-p.rad * 0.98)));
+        }
+        Some(out)
+    }
+
     fn steps(&self, blur: f64) -> usize {
         if blur < 2.0 {
             return 4;
@@ -847,13 +864,36 @@ fn own_content(n: &Node, wr: Rect, tol: f64, out: &mut Vec<Vec<V2>>) {
     }
 }
 
+/// `subject` contours cut to the inside of `clip` contours.
+fn intersect(subject: &[Vec<V2>], clip: &[Vec<V2>]) -> Vec<Vec<V2>> {
+    let to = |p: &Vec<V2>| -> Vec<[f64; 2]> { p.iter().map(|q| [q.x, q.y]).collect() };
+    let subj: Vec<Vec<[f64; 2]>> = subject.iter().filter(|p| p.len() >= 3).map(to).collect();
+    let clp: Vec<Vec<[f64; 2]>> = clip.iter().filter(|p| p.len() >= 3).map(to).collect();
+    subj.overlay(&clp, OverlayRule::Intersect, OvFill::NonZero)
+        .into_iter()
+        .flatten()
+        .map(|c| c.iter().map(|q| v2(q[0], q[1])).collect())
+        .collect()
+}
+
+/// What the node and its visible descendants draw. A clipping frame cuts its children to its
+/// own shape, so a shadow cast from the frame doesn't follow what is clipped away.
 fn content_polys(doc: Option<&Document>, n: &Node, wr: Rect, tol: f64, out: &mut Vec<Vec<V2>>) {
     own_content(n, wr, tol, out);
     let Some(doc) = doc else { return };
+    let clip = matches!(n.kind, NodeKind::Frame { clip: true });
+    let mut kids = Vec::new();
     for c in &n.children {
         if let Some(ch) = doc.get(*c).filter(|c| c.visible) {
-            content_polys(Some(doc), ch, ch.rect.translate(wr.min()), tol, out);
+            let dest = if clip { &mut kids } else { &mut *out };
+            content_polys(Some(doc), ch, ch.rect.translate(wr.min()), tol, dest);
         }
+    }
+    if clip {
+        let shape = draw::shape_path(n, wr)
+            .map(|p| flat_polys(&p, tol))
+            .unwrap_or_default();
+        out.extend(intersect(&kids, &shape));
     }
 }
 
@@ -884,10 +924,18 @@ pub fn has_shadows(n: &Node) -> bool {
     n.style.shadows.iter().any(|s| s.visible && s.color.a > 0)
 }
 
+/// Whether the node casts a visible drop shadow.
+fn has_drop_shadows(n: &Node) -> bool {
+    n.style
+        .shadows
+        .iter()
+        .any(|s| s.visible && s.drop && !s.inset && s.color.a > 0)
+}
+
 /// Descendants a drop shadow depends on, for cache invalidation.
 pub fn drop_deps(doc: &Document, n: &Node) -> Vec<Node> {
     let mut out = Vec::new();
-    if n.style.shadow_mode == ShadowMode::Drop && has_shadows(n) {
+    if has_drop_shadows(n) {
         let mut stack = n.children.clone();
         while let Some(id) = stack.pop() {
             if let Some(c) = doc.get(id) {
@@ -923,13 +971,17 @@ pub fn node_pieces_in(
     if shadows.is_empty() {
         return tess.ops(&d.ops);
     }
-    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    let outer_drop: Vec<&Shadow> = shadows
+        .iter()
+        .copied()
+        .filter(|s| !s.inset && s.drop)
+        .collect();
     let has_inner = shadows.iter().any(|s| s.inset);
-    let has_outer = shadows.iter().any(|s| !s.inset);
-    let box_geo = (has_inner || (has_outer && !drop))
+    let has_box = shadows.iter().any(|s| !s.inset && !s.drop);
+    let box_geo = (has_inner || has_box)
         .then(|| box_geo(n, wr, tess.tol))
         .flatten();
-    let drop_geo = (has_outer && drop)
+    let drop_geo = (!outer_drop.is_empty())
         .then(|| drop_geo(doc, n, wr, tess.tol))
         .flatten();
     let region = box_geo.as_ref().map(|g| g.region(tess));
@@ -939,14 +991,31 @@ pub fn node_pieces_in(
             push_piece(out, Piece { image: None, mesh });
         }
     };
-    // The first shadow in the list is on top, so draw from the end.
-    for sh in shadows.iter().rev().filter(|s| !s.inset) {
-        if drop {
-            if let Some(g) = &drop_geo {
-                let c = rgba(sh.color, opacity * drop_alpha(n));
-                add(&mut out, g.outer(tess, sh, c, 0.0, None));
+    // Drop shadows go under everything the layer draws, box shadows included. The first
+    // shadow in the list is on top, so draw from the end.
+    if let Some(g) = &drop_geo {
+        if outer_drop.len() == 1 {
+            let sh = outer_drop[0];
+            let c = rgba(sh.color, opacity * drop_alpha(n));
+            add(&mut out, g.outer(tess, sh, c, 0.0, None));
+        } else {
+            // Each one is cast from the layer plus the ones before it.
+            let cell = shadow_raster::cell_for(&outer_drop, tess.tol / 0.15);
+            let images = shadow_raster::cast_chain(
+                &g.polys,
+                drop_alpha(n),
+                &outer_drop,
+                opacity,
+                cell,
+                CANVAS_CELLS,
+            );
+            for img in images.iter().rev() {
+                add(&mut out, img.mesh());
             }
-        } else if let (Some(g), Some(r)) = (&box_geo, &region) {
+        }
+    }
+    for sh in shadows.iter().rev().filter(|s| !s.inset && !s.drop) {
+        if let (Some(g), Some(r)) = (&box_geo, &region) {
             add(
                 &mut out,
                 g.outer(tess, sh, rgba(sh.color, opacity), sh.spread, Some(r)),
@@ -1009,14 +1078,29 @@ fn stack(levels: Vec<(Vec<Vec<V2>>, f64)>, color: [f32; 4]) -> Vec<(Vec<Vec<V2>>
     out
 }
 
-/// The outer shadows (in paint order) and inner shadows of a node as flat layers.
+/// Most grid cells of a blurred shadow image in a PDF.
+const PDF_CELLS: usize = 1_500_000;
+
+/// An outer shadow for the PDF.
+pub enum PdfOuter {
+    /// A blurred shadow as an RGBA image. Box shadows are cut out of `cut`, the box.
+    Image {
+        img: ShadowImage,
+        cut: Option<VPath>,
+    },
+    /// A shadow with no blur: one flat fill.
+    Layers(ShadowLayers),
+}
+
+/// The outer shadows (in paint order, drop shadows first) and inner shadows of a node. Blurred
+/// outer shadows are images; inner shadows are flat layers.
 pub fn pdf_shadows(
     doc: Option<&Document>,
     n: &Node,
     wr: Rect,
     opacity: f64,
     tol: f64,
-) -> (Vec<ShadowLayers>, Vec<ShadowLayers>) {
+) -> (Vec<PdfOuter>, Vec<ShadowLayers>) {
     let (mut outer, mut inner) = (Vec::new(), Vec::new());
     let shadows: Vec<&Shadow> = n
         .style
@@ -1027,53 +1111,77 @@ pub fn pdf_shadows(
     if shadows.is_empty() {
         return (outer, inner);
     }
-    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    let flat = |sh: &Shadow| sh.blur < 0.25;
     let box_geo = box_geo(n, wr, tol);
-    let dgeo = (drop && shadows.iter().any(|s| !s.inset))
-        .then(|| drop_geo(doc, n, wr, tol))
-        .flatten();
     let cut = draw::shadow_path(n, wr);
-    for sh in shadows.iter().rev() {
-        let blur = sh.blur.max(MIN_BLUR);
-        let steps = 24;
-        if !sh.inset {
-            let (geo, spread, shape, k) = if drop {
-                (dgeo.as_ref(), 0.0, None, drop_alpha(n))
-            } else {
-                (box_geo.as_ref(), sh.spread, cut.clone(), 1.0)
-            };
-            let Some(g) = geo else { continue };
-            let color = rgba(sh.color, opacity * k);
-            let mut layers = Vec::new();
-            for si in 0..g.shapes {
-                // Rings from the outside in: ring k holds the band out to ring k - 1.
-                let ramps: Vec<(&Part, Vec<Ring>)> = g
-                    .parts
-                    .iter()
-                    .filter(|p| p.shape == si)
-                    .filter_map(|p| g.outer_rings(p, sh, spread, steps).map(|r| (p, r)))
-                    .collect();
-                let mut levels = Vec::new();
-                for kx in (0..=steps).rev() {
-                    let contours: Vec<Vec<V2>> =
-                        ramps.iter().map(|(_, r)| r[kx].0.clone()).collect();
-                    let amp = ramps.iter().find(|(p, _)| !p.hole).map_or(1.0, |(_, r)| {
-                        if kx == 0 {
-                            r[0].1
-                        } else {
-                            (r[kx].1 + r[kx - 1].1) * 0.5
-                        }
-                    });
-                    levels.push((contours, amp));
-                }
-                layers.extend(stack(levels, color));
-            }
-            outer.push(ShadowLayers {
+    let outer_drop: Vec<&Shadow> = shadows
+        .iter()
+        .copied()
+        .filter(|s| !s.inset && s.drop)
+        .collect();
+    if !outer_drop.is_empty()
+        && let Some(g) = drop_geo(doc, n, wr, tol)
+    {
+        if outer_drop.len() == 1 && flat(outer_drop[0]) {
+            let sh = outer_drop[0];
+            let at = v2(sh.x, sh.y);
+            outer.push(PdfOuter::Layers(ShadowLayers {
                 inset: false,
-                shape,
-                layers,
-            });
-        } else if let Some(g) = &box_geo {
+                shape: None,
+                layers: vec![(
+                    g.polys
+                        .iter()
+                        .map(|p| p.iter().map(|q| *q + at).collect())
+                        .collect(),
+                    rgba(sh.color, opacity * drop_alpha(n)),
+                )],
+            }));
+        } else {
+            let cell = shadow_raster::cell_for(&outer_drop, 0.5);
+            let images = shadow_raster::cast_chain(
+                &g.polys,
+                drop_alpha(n),
+                &outer_drop,
+                opacity,
+                cell,
+                PDF_CELLS,
+            );
+            // The first shadow is the one nearest the layer: paint it last.
+            for img in images.into_iter().rev() {
+                outer.push(PdfOuter::Image { img, cut: None });
+            }
+        }
+    }
+    for sh in shadows.iter().rev().filter(|s| !s.inset && !s.drop) {
+        let Some(polys) = box_geo.as_ref().and_then(|g| g.grown(sh.spread)) else {
+            continue;
+        };
+        if flat(sh) {
+            let at = v2(sh.x, sh.y);
+            outer.push(PdfOuter::Layers(ShadowLayers {
+                inset: false,
+                shape: cut.clone(),
+                layers: vec![(
+                    polys
+                        .iter()
+                        .map(|p| p.iter().map(|q| *q + at).collect())
+                        .collect(),
+                    rgba(sh.color, opacity),
+                )],
+            }));
+        } else {
+            let cell = shadow_raster::cell_for(&[*sh], 0.5);
+            for img in shadow_raster::cast_chain(&polys, 1.0, &[*sh], opacity, cell, PDF_CELLS) {
+                outer.push(PdfOuter::Image {
+                    img,
+                    cut: cut.clone(),
+                });
+            }
+        }
+    }
+    for sh in shadows.iter().rev().filter(|s| s.inset) {
+        let blur = sh.blur.max(MIN_BLUR);
+        if let Some(g) = &box_geo {
             let steps = 24;
             let color = rgba(sh.color, opacity);
             let reach = blur + sh.x.abs().max(sh.y.abs()) + sh.spread.abs() + 4.0;

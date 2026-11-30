@@ -8,7 +8,7 @@ use crate::geom::{Rect, V2, v2};
 use crate::ink;
 use crate::model::{
     BlendMode, Cap, Color, Document, FillRule, ImageMode, Join, LineStyle, Node, NodeId, NodeKind,
-    Paint, ShadowMode, Stop, StrokeAlign, TextStroke,
+    Paint, Stop, StrokeAlign, TextStroke,
 };
 use crate::text::{self, FaceId};
 use crate::vector::{self, VPath};
@@ -798,14 +798,17 @@ pub fn draw_bounds(n: &Node, wr: Rect) -> Rect {
         pad = pad.max(4.0);
     }
     let mut b = wr.inflate(pad);
+    // Drop shadows chain: each is cast from the layer plus the ones before it.
+    let (mut at, mut reach) = (v2(0.0, 0.0), 0.0);
     for sh in n.style.shadows.iter().filter(|s| s.visible && !s.inset) {
-        let spread = if n.style.shadow_mode == ShadowMode::Drop {
-            0.0
+        if sh.drop {
+            at = at + v2(sh.x, sh.y);
+            reach += sh.blur.max(0.0);
+            b = b.union(&wr.translate(at).inflate(reach));
         } else {
-            sh.spread.max(0.0)
-        };
-        let g = (spread + sh.blur.max(0.0)).max(0.0);
-        b = b.union(&wr.translate(v2(sh.x, sh.y)).inflate(g));
+            let g = (sh.spread.max(0.0) + sh.blur.max(0.0)).max(0.0);
+            b = b.union(&wr.translate(v2(sh.x, sh.y)).inflate(g));
+        }
     }
     if is_area(n)
         && !matches!(n.kind, NodeKind::Sticky { .. })

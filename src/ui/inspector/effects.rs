@@ -5,7 +5,7 @@ use super::{
     num_field, section_header, visibility,
 };
 use crate::editor::Editor;
-use crate::model::{Color, Node, NodeId, NodeKind, ShadowMode, TextStroke};
+use crate::model::{Color, Node, NodeId, NodeKind, Shadow, TextStroke};
 use crate::theme;
 use egui::Ui;
 
@@ -61,25 +61,23 @@ pub(super) fn text_stroke_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], 
     });
 }
 
-/// The Box / Drop menu for outer shadows, shown under the Shadow header when there are any.
-pub(super) fn shadow_mode_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
-    if !first.style.shadows.iter().any(|s| !s.inset) {
+/// The Box / Drop menu on an outer shadow row. `i` indexes the node's shadow list.
+pub(super) fn shadow_mode_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], i: usize, sh: &Shadow) {
+    if sh.inset {
         return;
     }
-    let modes = [
-        (ShadowMode::Box, "Box shadow"),
-        (ShadowMode::Drop, "Drop shadow"),
-    ];
+    let modes = [(false, "Box shadow"), (true, "Drop shadow")];
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
-        if let Some(m) = combo(ui, "shadow-mode", first.style.shadow_mode, &modes, w) {
+        if let Some(drop) = combo(ui, "shadow-mode", sh.drop, &modes, w) {
             apply(ed, "shadow mode", ids, |n| {
-                n.style.shadow_mode = m;
-                if m == ShadowMode::Drop {
-                    // Drop shadows have no spread.
-                    for s in n.style.shadows.iter_mut().filter(|s| !s.inset) {
+                if let Some(s) = n.style.shadows.get_mut(i) {
+                    s.drop = drop;
+                    if drop {
+                        // Drop shadows have no spread.
                         s.spread = 0.0;
                     }
+                    s.visible = true;
                 }
             });
         }

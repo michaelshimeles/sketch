@@ -10,7 +10,7 @@ use crate::geom::v2;
 use crate::model::rough::{FillStyle, Rough};
 use crate::model::{
     Align, AutoLayout, BlendMode, Color, Direction, Filter, FilterKind, ImageMode, LineStyle, Node,
-    NodeKind, Outline, Paint, Shadow, ShadowMode, Sizing, Stop, TextAlign,
+    NodeKind, Outline, Paint, Shadow, Sizing, Stop, TextAlign,
 };
 use serde_json::{Map, Value};
 
@@ -1020,17 +1020,10 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
             "filter" => match filter_list(v, fs, true) {
                 Some((list, drops)) => {
                     n.style.filters = list;
-                    // A drop-shadow() replaces the outer shadows and switches them to follow
-                    // the drawn shape; no drop-shadow() hands them back to the box.
-                    if !drops.is_empty() || n.style.shadow_mode == ShadowMode::Drop {
-                        n.style.shadows.retain(|s| s.inset);
-                        n.style.shadows.extend(drops.iter().copied());
-                        n.style.shadow_mode = if drops.is_empty() {
-                            ShadowMode::Box
-                        } else {
-                            ShadowMode::Drop
-                        };
-                    }
+                    // drop-shadow() entries are the layer's drop shadows; box shadows and
+                    // inset shadows stay as they are.
+                    n.style.shadows.retain(|s| !s.drop);
+                    n.style.shadows.extend(drops.iter().copied());
                     true
                 }
                 None => false,
@@ -1043,10 +1036,9 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 None => false,
             },
             "boxShadow" => match shadows(v, fs) {
-                Some(list) => {
-                    if list.iter().any(|s| !s.inset) {
-                        n.style.shadow_mode = ShadowMode::Box;
-                    }
+                Some(mut list) => {
+                    // Drop shadows come from `filter` and survive a box-shadow change.
+                    list.extend(n.style.shadows.iter().filter(|s| s.drop).copied());
                     n.style.shadows = list;
                     true
                 }
@@ -1645,6 +1637,7 @@ pub fn filter_list(v: &str, fs: f64, allow_drop: bool) -> Option<(Vec<Filter>, V
             "drop-shadow" if allow_drop => {
                 let mut sh = Shadow {
                     color: Color::BLACK,
+                    drop: true,
                     ..Shadow::default()
                 };
                 let mut nums = Vec::new();
@@ -2025,8 +2018,7 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
             put("outlineOffset", px(o.offset));
         }
     }
-    // Layer filters, with drop shadows (which follow the drawn shape) as drop-shadow().
-    let drop = n.style.shadow_mode == ShadowMode::Drop;
+    // Layer filters, then drop shadows (which follow the drawn shape) as drop-shadow().
     let mut layer: Vec<String> = n
         .style
         .filters
@@ -2034,23 +2026,21 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         .filter(|f| f.visible)
         .map(filter_css)
         .collect();
-    if drop {
-        layer.extend(
-            n.style
-                .shadows
-                .iter()
-                .filter(|s| s.visible && !s.inset)
-                .map(|s| {
-                    format!(
-                        "drop-shadow({} {} {} {})",
-                        px(s.x),
-                        px(s.y),
-                        px(s.blur),
-                        color_css(s.color)
-                    )
-                }),
-        );
-    }
+    layer.extend(
+        n.style
+            .shadows
+            .iter()
+            .filter(|s| s.visible && s.drop && !s.inset)
+            .map(|s| {
+                format!(
+                    "drop-shadow({} {} {} {})",
+                    px(s.x),
+                    px(s.y),
+                    px(s.blur),
+                    color_css(s.color)
+                )
+            }),
+    );
     if !layer.is_empty() {
         put("filter", layer.join(" "));
     }
@@ -2068,7 +2058,7 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         .style
         .shadows
         .iter()
-        .filter(|s| s.visible && (s.inset || !drop))
+        .filter(|s| s.visible && (s.inset || !s.drop))
         .map(|s| {
             format!(
                 "{}{} {} {} {} {}",
@@ -2271,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_shadow_filter_becomes_a_drop_mode_shadow() {
+    fn drop_shadow_filter_becomes_a_drop_shadow() {
         let mut n = Node::new(NodeId(1), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0));
         let a = apply(
             &mut n,
@@ -2279,7 +2269,7 @@ mod tests {
             &Context::default(),
         );
         assert!(a.ignored.is_empty(), "{:?}", a.ignored);
-        assert_eq!(n.style.shadow_mode, ShadowMode::Drop);
+        assert!(n.style.shadows[0].drop);
         assert_eq!(n.style.shadows.len(), 1);
         assert_eq!((n.style.shadows[0].x, n.style.shadows[0].blur), (1.0, 3.0));
         let c = computed(&n, None, true);

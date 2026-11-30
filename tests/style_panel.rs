@@ -459,7 +459,6 @@ fn light_and_dark_captures_of_the_style_panel() {
 
 #[test]
 fn picking_drop_shadow_in_the_mode_menu_sets_drop_and_clears_spread() {
-    use sketch_rs::model::ShadowMode;
     let mut a = rect(0.0);
     a.style.shadows = vec![Shadow {
         spread: 6.0,
@@ -475,7 +474,7 @@ fn picking_drop_shadow_in_the_mode_menu_sets_drop_and_clears_spread() {
     p.click(drop[0]);
     let out = p.settle();
     let n = p.ed.doc.get(ids[0]).unwrap();
-    assert_eq!(n.style.shadow_mode, ShadowMode::Drop);
+    assert!(n.style.shadows[0].drop);
     assert_eq!(
         n.style.shadows[0].spread, 0.0,
         "drop shadows have no spread"

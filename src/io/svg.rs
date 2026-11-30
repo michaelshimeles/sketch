@@ -111,10 +111,6 @@ fn has_box_style(nd: &Node) -> bool {
                 || nd.style.stroke_sides.is_some()))
 }
 
-fn drop_mode(nd: &Node) -> bool {
-    nd.style.shadow_mode == crate::model::ShadowMode::Drop
-}
-
 fn is_box(nd: &Node) -> bool {
     matches!(
         nd.kind,
@@ -375,15 +371,12 @@ impl Writer<'_> {
     /// Outer shadows, bottom of the list first, drawn behind the node. Each is a blurred,
     /// offset copy of the shape; the shape itself is knocked out like CSS does.
     fn outer_shadows(&mut self, nd: &Node, wr: Rect, opacity: f64, ind: &str) {
-        if drop_mode(nd) {
-            return;
-        }
         for sh in nd
             .style
             .shadows
             .iter()
             .rev()
-            .filter(|s| s.visible && !s.inset)
+            .filter(|s| s.visible && !s.inset && !s.drop)
         {
             let Some(path) = draw::shadow_path(nd, wr) else {
                 return;
@@ -605,29 +598,29 @@ impl Writer<'_> {
     }
 
     /// Drop shadows as a CSS-style chain of `feDropShadow` primitives on the node's group, so
-    /// they follow everything the node draws, children included. Returns the attribute.
-    /// The `feDropShadow` primitives of a node in Drop shadow mode, and the region they need.
-    /// The first primitive reads the previous result, so the chain can follow layer filters.
+    /// they follow everything the node draws, children included, and the region they need.
+    /// Each primitive reads the previous result, so the chain can follow layer filters.
     fn drop_chain(nd: &Node, wr: Rect, opacity: f64) -> Option<(String, Rect)> {
-        if !drop_mode(nd) {
-            return None;
-        }
         let shadows: Vec<&crate::model::Shadow> = nd
             .style
             .shadows
             .iter()
-            .filter(|s| s.visible && !s.inset)
+            .filter(|s| s.visible && !s.inset && s.drop)
             .collect();
         if shadows.is_empty() {
             return None;
         }
         let mut region = wr;
+        // Each shadow is cast from the layer plus the ones before it, so offsets add up.
+        let mut at = crate::geom::v2(0.0, 0.0);
+        let mut reach = 0.0;
         let mut prims = String::new();
-        for (i, sh) in shadows.iter().rev().enumerate() {
-            region = region.union(
-                &wr.translate(crate::geom::v2(sh.x, sh.y))
-                    .inflate(sh.blur * 1.5 + 1.0),
-            );
+        // CSS order: the first drop-shadow() is cast first, and the next one is cast from the
+        // layer plus that shadow, so it ends up underneath.
+        for (i, sh) in shadows.iter().enumerate() {
+            at = at + crate::geom::v2(sh.x, sh.y);
+            reach += sh.blur * 1.5;
+            region = region.union(&wr.translate(at).inflate(reach + 1.0));
             let a = sh.color.a as f64 / 255.0 * opacity;
             let input = if i == 0 {
                 String::new()

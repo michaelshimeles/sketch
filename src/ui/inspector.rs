@@ -661,14 +661,12 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                 outline_section(ui, ed, &ids, &first);
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, false);
-                effects::shadow_mode_row(ui, ed, &ids, &first);
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, true);
             }
             if matches!(first.kind, NodeKind::Text { .. } | NodeKind::Group) {
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, false);
-                effects::shadow_mode_row(ui, ed, &ids, &first);
                 separator(ui);
                 shadow_section(ui, ed, &ids, &first, true);
             }
@@ -2341,6 +2339,7 @@ fn shadow_row(
             });
         }
     });
+    effects::shadow_mode_row(ui, ed, ids, i, sh);
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
         if let Some(v) = num_field(ui, ed, "X", sh.x, 0.5, -1e4..=1e4, w) {
@@ -2355,7 +2354,10 @@ fn shadow_row(
         if let Some(v) = num_field(ui, ed, "Blur", sh.blur, 0.5, 0.0..=250.0, w) {
             set(ed, &|s| s.blur = v);
         }
-        if let Some(v) = num_field(ui, ed, "Spread", sh.spread, 0.5, -250.0..=250.0, w) {
+        // Drop shadows have no spread.
+        if !sh.drop
+            && let Some(v) = num_field(ui, ed, "Spread", sh.spread, 0.5, -250.0..=250.0, w)
+        {
             set(ed, &|s| s.spread = v);
         }
     });

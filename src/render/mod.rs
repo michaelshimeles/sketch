@@ -7,4 +7,5 @@ pub mod guides;
 pub mod mesh;
 pub mod rough;
 pub mod scene;
+pub mod shadow_raster;
 pub mod tess;

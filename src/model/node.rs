@@ -118,9 +118,6 @@ pub struct Style {
     /// Shadows in CSS order: the first is drawn on top.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shadows: Vec<super::Shadow>,
-    /// Whether outer shadows follow the box or the drawn alpha.
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub shadow_mode: super::ShadowMode,
     /// Per-side stroke colors (top, right, bottom, left); `stroke` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_side_colors: Option<[Color; 4]>,
@@ -164,7 +161,6 @@ impl Default for Style {
             stroke_sides: None,
             outline: None,
             shadows: Vec::new(),
-            shadow_mode: super::ShadowMode::Box,
             stroke_side_colors: None,
             filters: Vec::new(),
             backdrop_filters: Vec::new(),

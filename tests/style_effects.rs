@@ -72,6 +72,14 @@ fn shadow(inset: bool, x: f64, y: f64, blur: f64, spread: f64, alpha: u8) -> Sha
         spread,
         color: Color::rgba(0, 0, 0, alpha),
         visible: true,
+        drop: false,
+    }
+}
+
+fn drop_shadow(x: f64, y: f64, blur: f64, alpha: u8) -> Shadow {
+    Shadow {
+        drop: true,
+        ..shadow(false, x, y, blur, 0.0, alpha)
     }
 }
 
@@ -284,7 +292,7 @@ fn effects_on_frames_and_ellipses() {
 
 // ------------------------------------------------------------------------------ WP2: effects
 
-use sketch_rs::model::{ShadowMode, TextStroke};
+use sketch_rs::model::TextStroke;
 
 fn add_child(
     doc: &mut Document,
@@ -472,8 +480,7 @@ fn drop_shadow_on_an_empty_frame_follows_its_children() {
         Rect::new(40.0, 40.0, 300.0, 200.0),
         |s| {
             s.fills.clear();
-            s.shadows = vec![shadow(false, 0.0, 14.0, 6.0, 0.0, 255)];
-            s.shadow_mode = ShadowMode::Drop;
+            s.shadows = vec![drop_shadow(0.0, 14.0, 6.0, 255)];
         },
     );
     add_child(
@@ -490,7 +497,7 @@ fn drop_shadow_on_an_empty_frame_follows_its_children() {
     assert!(lum(s.at(250.0, 200.0)) > 250);
     assert!(lum(s.at(250.0, 238.0)) > 250);
     // With box mode the empty frame casts a shadow from its whole box instead.
-    doc.nodes.get_mut(&f).unwrap().style.shadow_mode = ShadowMode::Box;
+    doc.nodes.get_mut(&f).unwrap().style.shadows[0].drop = false;
     let s = render("box_shadow_frame.png", &doc);
     assert!(lum(s.at(250.0, 248.0)) < 250);
 }
@@ -752,16 +759,15 @@ fn border_side_colors_css_round_trips() {
 #[test]
 fn drop_shadow_mode_css_output() {
     let mut n = rect_node();
-    n.style.shadow_mode = ShadowMode::Drop;
     n.style.shadows = vec![
-        shadow(false, 2.0, 4.0, 6.0, 5.0, 255),
+        drop_shadow(2.0, 4.0, 6.0, 255),
         shadow(true, 0.0, 1.0, 2.0, 0.0, 255),
     ];
     let c = computed(&n);
     assert_eq!(c["filter"], "drop-shadow(2px 4px 6px #000000)");
     // Only the inset shadow stays a box-shadow.
     assert!(c["boxShadow"].as_str().unwrap().starts_with("inset"));
-    n.style.shadow_mode = ShadowMode::Box;
+    n.style.shadows[0] = shadow(false, 2.0, 4.0, 6.0, 5.0, 255);
     let c = computed(&n);
     assert!(c.get("filter").is_none());
     assert!(c["boxShadow"].as_str().unwrap().contains("2px 4px 6px 5px"));
@@ -794,8 +800,7 @@ fn svg_writes_text_stroke_drop_shadow_and_side_colors() {
         Rect::new(100.0, 20.0, 100.0, 80.0),
         |s| {
             s.fills.clear();
-            s.shadow_mode = ShadowMode::Drop;
-            s.shadows = vec![shadow(false, 3.0, 5.0, 8.0, 0.0, 200)];
+            s.shadows = vec![drop_shadow(3.0, 5.0, 8.0, 200)];
         },
     );
     add_child(

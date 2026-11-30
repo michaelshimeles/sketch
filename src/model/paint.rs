@@ -294,16 +294,6 @@ impl Default for Filter {
     }
 }
 
-/// How outer shadows follow the layer: its box (CSS `box-shadow`) or the alpha of what it
-/// draws (CSS `filter: drop-shadow()`, which has no spread).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ShadowMode {
-    #[default]
-    Box,
-    Drop,
-}
-
 /// CSS `-webkit-text-stroke` with `paint-order`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -412,7 +402,9 @@ impl Default for Outline {
     }
 }
 
-/// One CSS `box-shadow`: outer by default, an inner shadow when `inset`.
+/// One shadow: a CSS `box-shadow` entry, or a `filter: drop-shadow()` when `drop` is set.
+/// Outer shadows are box shadows by default and follow the layer's box; a drop shadow follows
+/// the alpha of what the layer draws and has no spread. `drop` is ignored when `inset`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Shadow {
@@ -423,6 +415,7 @@ pub struct Shadow {
     pub spread: f64,
     pub color: Color,
     pub visible: bool,
+    pub drop: bool,
 }
 
 impl Default for Shadow {
@@ -435,6 +428,7 @@ impl Default for Shadow {
             spread: 0.0,
             color: Color::rgba(0, 0, 0, 0x40),
             visible: true,
+            drop: false,
         }
     }
 }

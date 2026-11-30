@@ -240,7 +240,7 @@ fn svg_export_writes_filter_chains() {
 /// CSS `filter` value, blur first and drop-shadow last, as CSS orders them.
 #[test]
 fn layer_filters_and_drop_shadows_share_one_filter() {
-    use sketch_rs::model::{Shadow, ShadowMode};
+    use sketch_rs::model::Shadow;
     let mut doc = page();
     let id = add(
         &mut doc,
@@ -249,8 +249,10 @@ fn layer_filters_and_drop_shadows_share_one_filter() {
         |s| {
             s.fills = vec![Paint::solid(Color::rgb(255, 0, 0))];
             s.filters = vec![flt(FilterKind::Blur, 4.0)];
-            s.shadow_mode = ShadowMode::Drop;
-            s.shadows = vec![Shadow::default()];
+            s.shadows = vec![Shadow {
+                drop: true,
+                ..Shadow::default()
+            }];
         },
     );
     let out = svg::export(&doc, None, Some(Color::WHITE)).unwrap();

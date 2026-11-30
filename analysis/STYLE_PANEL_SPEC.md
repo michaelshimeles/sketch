@@ -329,13 +329,13 @@ Branch `agent/fix-shadows`. Owns `src/model/paint.rs` (`Shadow`,
   vector.
 
 Acceptance:
-- [ ] One rect with a Box shadow and a Drop shadow keeps both through a CSS
+- [x] One rect with a Box shadow and a Drop shadow keeps both through a CSS
   round trip and draws both (tests).
-- [ ] Two drop shadows on the canvas give pixel values within a small
+- [x] Two drop shadows on the canvas give pixel values within a small
   tolerance of the same layer rendered by resvg from its SVG export (test).
-- [ ] A drop-shadowed child of a clipping frame leaves the pixels outside
+- [x] A drop-shadowed child of a clipping frame leaves the pixels outside
   the frame untouched (test).
-- [ ] The exported PDF contains an image XObject for a blurred shadow
+- [x] The exported PDF contains an image XObject for a blurred shadow
   (test), and a PNG of the PDF made with `sips -s format png` is saved to
   `.artifacts/fix-shadows/` and looked at.
 
