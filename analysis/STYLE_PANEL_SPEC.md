@@ -268,6 +268,143 @@ Acceptance:
 - Remove merged worktrees, and the "Untitled" test project if the owner
   agrees.
 
+## Follow-up fixes (round 2)
+
+The six packages left the limits below. Each FX package starts from
+`agent/inspector-layout` at the commit that adds this section, works in
+`../paper-rs-worktrees/<branch name without agent/>`, and follows the rules
+above. "Owns" lists the files a package may change beyond tests; touch
+anything else only with a one-line call or signature change, and say so in
+the final report.
+
+### FX1. Panel fixes
+
+Branch `agent/fix-panel`. Owns `src/ui/inspector.rs` (except the shadow
+rows FX2 changes), `src/ui/inspector/{filters,guides,other_styles,reorder}.rs`
+and `tests/style_panel.rs`.
+
+- **Click an empty section to add.** In Paper, clicking the title row of a
+  section with no rows adds its first row, the same as "+". Do this for
+  Fill, Border, Outline, Shadow, Inner shadow, Filters and Guides. Clicking
+  the title of a section that already has rows does nothing. The row shows a
+  pointer cursor on hover when it would add.
+- **Mixed values** for the fields that still show the first layer's value
+  across a multi-selection: font size, text color, each corner radius and
+  each side's border width. Use the existing `mixed`, `NumMode::mixed`,
+  `ChipMixed` helpers. Entering a value sets it on every selected layer.
+
+Acceptance:
+- [ ] A headless test clicks the empty Filters title and gets one Blur 4px
+  filter; clicking it again with a filter present adds nothing.
+- [ ] Same for Shadow (one default shadow) and Fill (one fill).
+- [ ] Two texts at 12px and 16px show "Mixed" in font size; typing 20 sets
+  both to 20 (test).
+- [ ] Two rects with radius 4 and 8 show "Mixed"; typing 6 sets both (test).
+
+### FX2. Shadows
+
+Branch `agent/fix-shadows`. Owns `src/model/paint.rs` (`Shadow`,
+`ShadowMode`), the `shadow_mode` field in `src/model/node.rs`,
+`src/render/effects.rs`, the shadow parts of `src/render/draw.rs` and
+`src/render/scene.rs`, shadow parsing and output in `src/mcp/css.rs`,
+`drop_chain` in `src/io/svg.rs`, shadows in `src/io/pdf.rs`,
+`src/ui/inspector/effects.rs` and the two `shadow_mode_row` call sites in
+`inspector.rs`.
+
+- **Mode per shadow.** Move the Box/Drop choice from `Style::shadow_mode`
+  onto each `Shadow` (for example `drop: bool`, ignored when `inset`).
+  `shadow_mode` has never shipped on `main`, so drop the field with no file
+  migration. The mode menu sits on each outer shadow row. CSS: `box-shadow`
+  entries become Box shadows and `drop-shadow()` in `filter` become Drop
+  shadows, so a layer can carry both; output writes each to its own
+  property. Choosing Drop sets that shadow's spread to 0.
+- **Chained drop shadows on the canvas.** CSS `filter: drop-shadow(a)
+  drop-shadow(b)` casts shadow b from the layer plus shadow a. The canvas
+  draws them independently today; make it match SVG and CSS.
+- **Clip.** A drop shadow on a child of a clipping frame is clipped by that
+  frame, like the layer itself.
+- **PDF.** PDF has no blur. Draw each blurred shadow as an embedded RGBA
+  image (rendered from the same blur the canvas uses) placed under the
+  layer, instead of the current approximation. A shadow with blur 0 can stay
+  vector.
+
+Acceptance:
+- [ ] One rect with a Box shadow and a Drop shadow keeps both through a CSS
+  round trip and draws both (tests).
+- [ ] Two drop shadows on the canvas give pixel values within a small
+  tolerance of the same layer rendered by resvg from its SVG export (test).
+- [ ] A drop-shadowed child of a clipping frame leaves the pixels outside
+  the frame untouched (test).
+- [ ] The exported PDF contains an image XObject for a blurred shadow
+  (test), and a PNG of the PDF made with `sips -s format png` is saved to
+  `.artifacts/fix-shadows/` and looked at.
+
+### FX3. Filters
+
+Branch `agent/fix-filters`. Owns `src/render/filters.rs` and the offscreen
+parts of `src/render/gpu.rs` and `src/render/frame.rs`.
+
+- **Opacity after filters.** Render the filtered layer at full opacity and
+  apply its opacity when compositing, as browsers do. Brightness and contrast
+  on a half-transparent layer then match CSS.
+- **Bounds.** Size each offscreen pass to the layer's screen bounds grown by
+  the filter reach (`filters::reach`), clamped to the viewport, instead of
+  the full window. Backdrop filters read only the area under the layer.
+
+Acceptance:
+- [ ] A 50% opacity white square with brightness(50%) over black gives the
+  CSS value (about 64 of 255), not the pre-change one (test).
+- [ ] A blurred 20×20 layer in a 1600×1000 viewport allocates or uses a
+  pass no larger than its bounds plus reach (test on the computed rect).
+- [ ] All existing `tests/style_filters.rs` tests and `tests/perf.rs` pass.
+
+### FX4. Guides
+
+Branch `agent/fix-guides`. Owns `src/render/guides.rs`,
+`src/editor/snap.rs`, `tests/guides.rs`, and the snap call sites in
+`src/editor/`.
+
+- **Rotation.** Guides of a rotated frame rotate with it.
+- **Snapping.** While moving or resizing a layer inside a frame with
+  visible guides, its edges and center snap to the guide lines (column and
+  row edges; grid lines). Use the existing snap threshold and show the usual
+  snap line. Hidden guides and guides of other frames don't snap.
+
+Acceptance:
+- [ ] A 45° rotated frame's first column edge is drawn along the rotated
+  axis (test on the generated geometry).
+- [ ] Dragging a rect to 2px from a column edge lands it on the edge
+  (test); with the guide hidden it doesn't.
+
+### FX5. Video
+
+Branch `agent/fix-video`. Owns `src/io/video.rs`, `src/ui/video.rs` and the
+video parts of `src/app.rs`.
+
+- **Disk use.** Long recordings must not keep one PNG per frame. Either
+  encode while recording at a fixed canvas (for example the layer bounds at
+  start grown to the largest bounds seen so far, re-encoding only if they
+  grow), or spool frames in a compact form (raw frames compressed with a
+  fast codec, or a lossless intermediate video). Pick the approach that
+  keeps the union-of-bounds result; write the choice in the module doc.
+- **Limit.** Show the temporary disk use next to the timer while
+  recording, and stop recording with a message if free disk drops below
+  1 GB.
+- **Save flow test.** Cover Stop → "Saving…" → done and Stop → cancel →
+  keep in tests that drive the save state machine without the dialog.
+
+Acceptance:
+- [ ] Recording 600 frames of a 400×300 layer uses at most a quarter of
+  the temporary disk the PNG spool used (test measures both).
+- [ ] The union-of-bounds tests still pass.
+- [ ] Save-state tests cover saving, done, cancel and keep.
+
+### FX6. Integrate (lead)
+
+Merge FX1–FX5 into `agent/inspector-layout`, run the full checks, open the
+FX2 PDF and the FX5 recording, then report. Push and PR still wait for the
+owner.
+
 ## Open questions
 
 - **Video on Linux and Windows (owner):** pick a royalty-free route (AV1
@@ -290,3 +427,9 @@ Acceptance:
 | WP5 Panel polish | `agent/style-polish` | done (a7e785c) |
 | WP6 Video follow-ups | `agent/video-followups` | done (6f99c8d) |
 | WP7 Ship | `agent/inspector-layout` | all six merged and checked; push and PR wait for approval |
+| FX1 Panel | `agent/fix-panel` | in progress |
+| FX2 Shadows | `agent/fix-shadows` | in progress |
+| FX3 Filters | `agent/fix-filters` | in progress |
+| FX4 Guides | `agent/fix-guides` | in progress |
+| FX5 Video | `agent/fix-video` | in progress |
+| FX6 Integrate | `agent/inspector-layout` | waiting |
