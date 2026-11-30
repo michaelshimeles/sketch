@@ -294,12 +294,12 @@ and `tests/style_panel.rs`.
   `ChipMixed` helpers. Entering a value sets it on every selected layer.
 
 Acceptance:
-- [ ] A headless test clicks the empty Filters title and gets one Blur 4px
+- [x] A headless test clicks the empty Filters title and gets one Blur 4px
   filter; clicking it again with a filter present adds nothing.
-- [ ] Same for Shadow (one default shadow) and Fill (one fill).
-- [ ] Two texts at 12px and 16px show "Mixed" in font size; typing 20 sets
+- [x] Same for Shadow (one default shadow) and Fill (one fill).
+- [x] Two texts at 12px and 16px show "Mixed" in font size; typing 20 sets
   both to 20 (test).
-- [ ] Two rects with radius 4 and 8 show "Mixed"; typing 6 sets both (test).
+- [x] Two rects with radius 4 and 8 show "Mixed"; typing 6 sets both (test).
 
 ### FX2. Shadows
 

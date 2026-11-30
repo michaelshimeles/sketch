@@ -534,3 +534,139 @@ fn adding_a_filter_and_picking_invert_from_its_menu() {
     assert_eq!(f.kind, FilterKind::Invert);
     assert_eq!(f.value, 100.0, "switching type takes that type's default");
 }
+
+/// A click on a section's title, found by its painted text.
+fn click_title(p: &mut Panel, title: &str) {
+    let out = p.settle();
+    let at = *texts(&out, title)
+        .first()
+        .unwrap_or_else(|| panic!("no {title} title: {:?}", all_texts(&out)));
+    p.click(at);
+    p.settle();
+}
+
+#[test]
+fn clicking_the_empty_filters_title_adds_one_blur_and_only_once() {
+    let (ed, ids) = doc_with(vec![rect(0.0)]);
+    let mut p = Panel::new(ed);
+    click_title(&mut p, "Filters");
+    let f = p.ed.doc.get(ids[0]).unwrap().style.filters.clone();
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0], sketch_rs::model::Filter::default());
+    click_title(&mut p, "Filters");
+    assert_eq!(p.ed.doc.get(ids[0]).unwrap().style.filters.len(), 1);
+}
+
+#[test]
+fn clicking_the_empty_shadow_title_adds_one_shadow_and_only_once() {
+    let (ed, ids) = doc_with(vec![rect(0.0)]);
+    let mut p = Panel::new(ed);
+    click_title(&mut p, "Shadow");
+    assert_eq!(p.ed.doc.get(ids[0]).unwrap().style.shadows.len(), 1);
+    click_title(&mut p, "Shadow");
+    assert_eq!(p.ed.doc.get(ids[0]).unwrap().style.shadows.len(), 1);
+}
+
+#[test]
+fn clicking_the_empty_fill_title_adds_one_fill_and_only_once() {
+    let mut n = rect(0.0);
+    n.style.fills.clear();
+    let (ed, ids) = doc_with(vec![n]);
+    let mut p = Panel::new(ed);
+    click_title(&mut p, "Fill");
+    assert_eq!(p.ed.doc.get(ids[0]).unwrap().style.fills.len(), 1);
+    click_title(&mut p, "Fill");
+    assert_eq!(p.ed.doc.get(ids[0]).unwrap().style.fills.len(), 1);
+}
+
+fn text_of_size(size: f64) -> Node {
+    let mut n = text_node();
+    if let NodeKind::Text { font_size, .. } = &mut n.kind {
+        *font_size = size;
+    }
+    n
+}
+
+#[test]
+fn mixed_font_size_shows_mixed_and_typing_sets_every_text() {
+    let (ed, ids) = doc_with(vec![text_of_size(12.0), text_of_size(16.0)]);
+    let mut p = Panel::new(ed);
+    let out = p.settle();
+    let mixed = texts(&out, "Mixed");
+    let size = texts(&out, "Size")[0];
+    let at = mixed
+        .iter()
+        .find(|m| (m.y - size.y).abs() < 6.0)
+        .unwrap_or_else(|| panic!("{mixed:?} vs {size:?}"));
+    p.click(*at);
+    p.type_and_enter("20");
+    for id in &ids {
+        let n = p.ed.doc.get(*id).unwrap();
+        assert_eq!(n.kind.font_size(), Some(20.0));
+    }
+}
+
+#[test]
+fn mixed_text_colors_show_a_mixed_color_field() {
+    let mut a = text_node();
+    a.style.fills = vec![Paint::solid(Color::rgb(255, 0, 0))];
+    let mut b = text_node();
+    b.style.fills = vec![Paint::solid(Color::rgb(0, 0, 255))];
+    let (ed, _) = doc_with(vec![a, b]);
+    let mut p = Panel::new(ed);
+    // The hex field is empty with a "Mixed" hint, so no hex text shows.
+    let out = p.settle();
+    assert!(texts(&out, "FF0000").is_empty() && texts(&out, "0000FF").is_empty());
+    assert!(!texts(&out, "Mixed").is_empty());
+}
+
+#[test]
+fn mixed_independent_corner_radius_shows_mixed_and_typing_sets_every_layer() {
+    let mut a = rect(0.0);
+    a.style.radii = Some([4.0; 4]);
+    let mut b = rect(0.0);
+    b.style.radii = Some([8.0; 4]);
+    let (ed, ids) = doc_with(vec![a, b]);
+    let mut p = Panel::new(ed);
+    let out = p.settle();
+    let tl = texts(&out, "TL")[0];
+    let at = *texts(&out, "Mixed")
+        .iter()
+        .find(|m| (m.y - tl.y).abs() < 6.0)
+        .unwrap_or_else(|| panic!("{:?}", all_texts(&out)));
+    p.click(at);
+    p.type_and_enter("6");
+    for id in &ids {
+        assert_eq!(
+            p.ed.doc.get(*id).unwrap().style.corner_radii()[0],
+            6.0,
+            "top-left corner"
+        );
+    }
+}
+
+#[test]
+fn mixed_side_border_widths_show_mixed() {
+    let mk = |w: f64| {
+        let mut n = rect(0.0);
+        n.style.stroke = Some(Color::INK);
+        n.style.stroke_sides = Some([w, 1.0, 1.0, 1.0]);
+        n
+    };
+    let (ed, ids) = doc_with(vec![mk(2.0), mk(5.0)]);
+    let mut p = Panel::new(ed);
+    let out = p.settle();
+    let t = texts(&out, "T")[0];
+    let at = *texts(&out, "Mixed")
+        .iter()
+        .find(|m| (m.y - t.y).abs() < 6.0)
+        .unwrap_or_else(|| panic!("{:?}", all_texts(&out)));
+    p.click(at);
+    p.type_and_enter("3");
+    for id in &ids {
+        assert_eq!(
+            p.ed.doc.get(*id).unwrap().style.stroke_sides.unwrap()[0],
+            3.0
+        );
+    }
+}
