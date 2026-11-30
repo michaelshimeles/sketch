@@ -14,6 +14,7 @@ use crate::theme;
 use egui::{RichText, Ui};
 
 mod picker;
+pub mod reorder;
 mod tokens;
 
 const LABEL_W: f32 = 64.0;
@@ -54,6 +55,31 @@ pub fn apply_unlinking(
     });
 }
 
+/// True when `f` gives different values across the selection, so the field shows "Mixed".
+pub(super) fn mixed<T: PartialEq>(ed: &Editor, ids: &[NodeId], f: impl Fn(&Node) -> T) -> bool {
+    let mut it = ids.iter().filter_map(|id| ed.doc.get(*id)).map(f);
+    let Some(first) = it.next() else {
+        return false;
+    };
+    it.any(|v| v != first)
+}
+
+/// The "Click to replace mixed …" row of a section whose lists differ across the selection.
+/// Returns true when it is clicked.
+fn replace_mixed(ui: &mut Ui, noun: &str) -> bool {
+    let w = ui.available_width();
+    ui.add(
+        egui::Button::new(
+            RichText::new(format!("Click to replace mixed {noun}"))
+                .size(theme::SECONDARY + 1.0)
+                .color(theme::pal(ui).secondary),
+        )
+        .min_size(egui::vec2(w, FIELD_H)),
+    )
+    .on_hover_text("Copy the first layer's list to every selected layer")
+    .clicked()
+}
+
 fn seal_on_release(ed: &mut Editor, r: &egui::Response) {
     if r.drag_stopped() || r.lost_focus() {
         ed.history.seal();
@@ -61,7 +87,7 @@ fn seal_on_release(ed: &mut Editor, r: &egui::Response) {
 }
 
 /// A row: secondary label on the left, controls on the right.
-fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         let (r, _) = ui.allocate_exact_size(egui::vec2(LABEL_W, FIELD_H), egui::Sense::hover());
@@ -85,13 +111,13 @@ const GAP: f32 = 8.0;
 const TOKEN_W: f32 = 18.0 + GAP;
 
 /// The width of one column when the remaining row splits into `n` equal columns.
-fn cols(ui: &Ui, n: usize) -> f32 {
+pub(super) fn cols(ui: &Ui, n: usize) -> f32 {
     let n = n.max(1) as f32;
     ((ui.available_width() - GAP * (n - 1.0)) / n).floor()
 }
 
 /// A row laid out on the panel's column grid.
-fn grid_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn grid_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         add(ui)
@@ -100,7 +126,7 @@ fn grid_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// A section title with optional actions (add, remove) on the right, as in Figma and Paper.
-fn section_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+pub(super) fn section_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(FIELD_H);
         ui.label(title_text(title));
@@ -110,7 +136,7 @@ fn section_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
 
 /// A number field with its label inside on the left, like Figma's "X 120". Dragging the
 /// label scrubs the value; clicking the value types a new one.
-fn num_field(
+pub(super) fn num_field(
     ui: &mut Ui,
     ed: &mut Editor,
     prefix: &str,
@@ -122,12 +148,81 @@ fn num_field(
     num_input(ui, ed, prefix, "", value, speed, range, width)
 }
 
+/// [`num_field`] with a [`NumMode`].
 #[allow(clippy::too_many_arguments)]
-fn num_input(
+pub(super) fn num_field_with(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    prefix: &str,
+    mode: NumMode,
+    value: f64,
+    speed: f64,
+    range: std::ops::RangeInclusive<f64>,
+    width: f32,
+) -> Option<f64> {
+    num_input_with(ui, ed, prefix, "", mode, value, speed, range, width)
+}
+
+/// How a number field differs from the plain one.
+#[derive(Clone, Copy, Default)]
+pub(super) struct NumMode {
+    /// The selection holds different values: show an empty field with a "Mixed" hint.
+    pub mixed: bool,
+    /// 0 reads "Auto", and typing "auto" sets 0 (line height).
+    pub auto_zero: bool,
+}
+
+/// The text of a number as the field shows it: at most two decimals, "Auto" for 0 when asked.
+pub(super) fn num_text(n: f64, auto_zero: bool) -> String {
+    if auto_zero && n == 0.0 {
+        return "Auto".into();
+    }
+    let t = format!("{n:.2}");
+    t.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A number typed into a field: a trailing unit is ignored, and "auto" means 0 when asked.
+pub(super) fn parse_num(s: &str, suffix: &str, auto_zero: bool) -> Option<f64> {
+    let t = s.trim();
+    if auto_zero && t.eq_ignore_ascii_case("auto") {
+        return Some(0.0);
+    }
+    let t = t.strip_suffix(suffix.trim()).unwrap_or(t).trim();
+    t.replace(',', ".").parse().ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn num_input(
     ui: &mut Ui,
     ed: &mut Editor,
     prefix: &str,
     suffix: &str,
+    value: f64,
+    speed: f64,
+    range: std::ops::RangeInclusive<f64>,
+    width: f32,
+) -> Option<f64> {
+    num_input_with(
+        ui,
+        ed,
+        prefix,
+        suffix,
+        NumMode::default(),
+        value,
+        speed,
+        range,
+        width,
+    )
+}
+
+/// [`num_input`] with a [`NumMode`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn num_input_with(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    prefix: &str,
+    suffix: &str,
+    mode: NumMode,
     value: f64,
     speed: f64,
     range: std::ops::RangeInclusive<f64>,
@@ -193,13 +288,50 @@ fn num_input(
     child.visuals_mut().widgets.hovered.bg_stroke = egui::Stroke::NONE;
     child.spacing_mut().interact_size = value_rect.size();
     child.spacing_mut().button_padding.x = 0.0;
-    let r = child.add(
-        egui::DragValue::new(&mut v)
+    let mut typed = false;
+    let r = if mode.mixed {
+        // A mixed field has no number to drag from: an empty text field, whose entry sets
+        // every layer.
+        let id = child.auto_id_with("mixed");
+        let mut buf = child
+            .data_mut(|d| d.get_temp::<String>(id))
+            .unwrap_or_default();
+        let r = child.add(
+            egui::TextEdit::singleline(&mut buf)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .hint_text(RichText::new("Mixed").color(p.secondary))
+                .vertical_align(egui::Align::Center)
+                .min_size(egui::vec2(child.available_width(), FIELD_H))
+                .desired_width(child.available_width()),
+        );
+        if r.has_focus() {
+            child.data_mut(|d| d.insert_temp(id, buf.clone()));
+        } else if r.lost_focus() {
+            child.data_mut(|d| d.remove::<String>(id));
+            let cancelled = child.input(|i| i.key_pressed(egui::Key::Escape));
+            if !cancelled && let Some(n) = parse_num(&buf, suffix, mode.auto_zero) {
+                v = n.clamp(*range.start(), *range.end());
+                typed = true;
+            }
+        }
+        r
+    } else {
+        let auto = mode.auto_zero;
+        let sfx = suffix.to_string();
+        let shown_suffix = if auto && value == 0.0 { "" } else { suffix };
+        let mut dv = egui::DragValue::new(&mut v)
             .speed(speed)
-            .range(range)
+            .range(range.clone())
             .max_decimals(2)
-            .suffix(suffix),
-    );
+            .suffix(shown_suffix);
+        if auto {
+            dv = dv
+                .custom_formatter(|n, _| num_text(n, true))
+                .custom_parser(move |s| parse_num(s, &sfx, true));
+        }
+        child.add(dv)
+    };
     if r.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -212,7 +344,7 @@ fn num_input(
     if let Some(s) = &scrubbed {
         seal_on_release(ed, s);
     }
-    (v != value).then_some(v)
+    (typed || v != value).then_some(v)
 }
 
 fn color_button(ui: &mut Ui, ed: &mut Editor, c: Color) -> Option<Color> {
@@ -230,16 +362,43 @@ const PAINT_KINDS: [(u8, &str); 4] = [(0, "Solid"), (1, "Linear"), (2, "Radial")
 
 /// What a color row changed.
 #[derive(Default)]
-struct ColorEdit {
-    color: Option<Color>,
+pub(super) struct ColorEdit {
+    pub color: Option<Color>,
     /// A paint type picked in the swatch popup (fills only).
-    kind: Option<u8>,
+    pub kind: Option<u8>,
 }
 
 /// A color row as in Figma: one field with a swatch and an editable hex value, then the
 /// color's opacity in percent. `width` covers both. The swatch opens a picker; for fills
 /// (`kind` set) the picker starts with the paint types.
-fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u8>) -> ColorEdit {
+pub(super) fn color_chip(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    c: Color,
+    width: f32,
+    kind: Option<u8>,
+) -> ColorEdit {
+    color_chip_with(ui, ed, c, width, kind, ChipMixed::default())
+}
+
+/// Which parts of a color row differ across the selection.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ChipMixed {
+    /// The color: a "Mixed" swatch and an empty hex field.
+    pub color: bool,
+    /// The opacity field.
+    pub alpha: bool,
+}
+
+/// [`color_chip`] for a selection whose colors may differ.
+pub(super) fn color_chip_with(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    c: Color,
+    width: f32,
+    kind: Option<u8>,
+    mix: ChipMixed,
+) -> ColorEdit {
     let mut out = ColorEdit::default();
     let hex_w = (width - ALPHA_W - GAP).max(60.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(hex_w, FIELD_H), egui::Sense::hover());
@@ -258,7 +417,16 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
     );
     child.spacing_mut().item_spacing.x = 6.0;
     let (sw, resp) = child.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
-    egui::color_picker::show_color_at(child.painter(), c32(c), sw);
+    if mix.color {
+        // A split swatch: two grays with a slash, since there is no single color to show.
+        child.painter().rect_filled(sw, 3.0, p.control_border);
+        child.painter().line_segment(
+            [sw.left_bottom(), sw.right_top()],
+            egui::Stroke::new(1.5, p.secondary),
+        );
+    } else {
+        egui::color_picker::show_color_at(child.painter(), c32(c), sw);
+    }
     child.painter().rect_stroke(
         sw,
         3.0,
@@ -295,7 +463,11 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
     // The hex text keeps what is typed while focused and applies it on Enter or blur.
     let id = child.auto_id_with("hex");
     // RGB only: the opacity field beside it shows the alpha.
-    let hex = format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b);
+    let hex = if mix.color {
+        String::new()
+    } else {
+        format!("{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+    };
     let mut buf = if child.memory(|m| m.has_focus(id)) {
         child
             .data_mut(|d| d.get_temp::<String>(id))
@@ -308,6 +480,7 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
             .id(id)
             .frame(egui::Frame::NONE)
             .char_limit(9)
+            .hint_text(RichText::new("Mixed").color(p.secondary))
             .desired_width(child.available_width()),
     );
     if r.has_focus() {
@@ -325,7 +498,21 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
         }
     }
     let alpha = c.a as f64 / 255.0 * 100.0;
-    if let Some(v) = num_input(ui, ed, "", "%", alpha.round(), 1.0, 0.0..=100.0, ALPHA_W) {
+    let mode = NumMode {
+        mixed: mix.alpha,
+        ..Default::default()
+    };
+    if let Some(v) = num_input_with(
+        ui,
+        ed,
+        "",
+        "%",
+        mode,
+        alpha.round(),
+        1.0,
+        0.0..=100.0,
+        ALPHA_W,
+    ) {
         let mut nc = out.color.unwrap_or(c);
         nc.a = (v / 100.0 * 255.0).round() as u8;
         out.color = Some(nc);
@@ -333,30 +520,51 @@ fn color_chip(ui: &mut Ui, ed: &mut Editor, c: Color, width: f32, kind: Option<u
     out
 }
 
-fn combo<T: PartialEq + Copy>(
+pub(super) fn combo<T: PartialEq + Copy>(
     ui: &mut Ui,
     id: &str,
     current: T,
     options: &[(T, &str)],
     width: f32,
 ) -> Option<T> {
-    let mut v = current;
-    let label = options
-        .iter()
-        .find(|(o, _)| *o == current)
-        .map_or("—", |(_, l)| *l);
+    combo_mixed(ui, id, current, options, width, false)
+}
+
+/// [`combo`] that reads "Mixed" when the selection differs. Picking any option sets every
+/// layer, even the one that equals the first layer's value.
+pub(super) fn combo_mixed<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    id: &str,
+    current: T,
+    options: &[(T, &str)],
+    width: f32,
+    mixed: bool,
+) -> Option<T> {
+    let mut picked = None;
+    let label = if mixed {
+        "Mixed"
+    } else {
+        options
+            .iter()
+            .find(|(o, _)| *o == current)
+            .map_or("—", |(_, l)| *l)
+    };
     egui::ComboBox::from_id_salt(id)
         .selected_text(label)
         .width(width)
         .show_ui(ui, |ui| {
             for (o, l) in options {
-                ui.selectable_value(&mut v, *o, *l);
+                if ui.selectable_label(!mixed && *o == current, *l).clicked()
+                    && (mixed || *o != current)
+                {
+                    picked = Some(*o);
+                }
             }
         });
-    (v != current).then_some(v)
+    picked
 }
 
-fn separator(ui: &mut Ui) {
+pub(super) fn separator(ui: &mut Ui) {
     ui.add_space(6.0);
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(
@@ -1370,7 +1578,7 @@ fn align_grid(ui: &mut Ui, l: &AutoLayout, width: f32) -> Option<(Align, Align)>
 }
 
 /// The "+" / "−" button at the right of a section header.
-fn add_remove(ui: &mut Ui, add: bool, tip: &str) -> bool {
+pub(super) fn add_remove(ui: &mut Ui, add: bool, tip: &str) -> bool {
     let icon = if add {
         theme::Icon::Plus
     } else {
@@ -1419,7 +1627,11 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             }
         });
         let lh = first.text_style.line_height.unwrap_or(0.0) * 100.0;
-        if let Some(v) = num_input(ui, ed, "Line", "%", lh, 1.0, 0.0..=1000.0, w) {
+        let mode = NumMode {
+            mixed: mixed(ed, ids, |n| n.text_style.line_height),
+            auto_zero: true,
+        };
+        if let Some(v) = num_input_with(ui, ed, "Line", "%", mode, lh, 1.0, 0.0..=1000.0, w) {
             apply(ed, "line height", ids, |n| {
                 n.text_style.line_height = (v > 0.0).then_some(v / 100.0)
             });
@@ -1427,10 +1639,15 @@ fn text_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     });
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
-        if let Some(v) = num_field(
+        let mode = NumMode {
+            mixed: mixed(ed, ids, |n| n.text_style.letter_spacing),
+            ..Default::default()
+        };
+        if let Some(v) = num_field_with(
             ui,
             ed,
             "Letter",
+            mode,
             first.text_style.letter_spacing,
             0.1,
             -50.0..=200.0,
@@ -1506,14 +1723,48 @@ fn fills(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
             });
         }
     });
-    // Top fill first, as in Figma.
+    if mixed(ed, ids, |n| n.style.fills.clone()) {
+        if replace_mixed(ui, "fills") {
+            apply_unlinking(ed, "fills", ids, &["background"], |n| {
+                n.style.fills = fills.clone()
+            });
+        }
+        return;
+    }
+    // Top fill first, as in Figma, so a drop on a row's upper half lands above it in paint
+    // order (a higher slot).
+    let mut moved = None;
     for i in (0..fills.len()).rev() {
         let p = fills[i].clone();
-        ui.push_id(i, |ui| fill_row(ui, ed, ids, first, i, &p));
+        ui.push_id(i, |ui| {
+            reorder::row(
+                ui,
+                "fills",
+                i,
+                (i + 1, i),
+                fills.len() > 1,
+                &mut moved,
+                |ui, grip| fill_row(ui, ed, ids, first, i, &p, grip),
+            )
+        });
+    }
+    if let Some((from, slot)) = moved {
+        apply_unlinking(ed, "fills", ids, &["background"], |n| {
+            reorder::move_to_slot(&mut n.style.fills, from, slot)
+        });
+        ed.history.seal();
     }
 }
 
-fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize, p: &Paint) {
+fn fill_row(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    ids: &[NodeId],
+    first: &Node,
+    i: usize,
+    p: &Paint,
+    grip: &reorder::Grip,
+) {
     // Any fill edit by hand replaces a color token link (`backgroundColor`, `background`).
     let set = |ed: &mut Editor, np: Paint| {
         apply_unlinking(ed, "fills", ids, &["background"], |n| {
@@ -1523,6 +1774,7 @@ fn fill_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, i: usize
         });
     };
     grid_row(ui, |ui| {
+        grip.show(ui);
         let kinds = [("Solid", 0u8), ("Linear", 1), ("Radial", 2), ("Image", 3)];
         let cur = match p {
             Paint::Solid { .. } => 0,
@@ -1687,7 +1939,11 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     let Some(c) = s.stroke else { return };
     grid_row(ui, |ui| {
         let w = ui.available_width();
-        if let Some(nc) = color_chip(ui, ed, c, w, None).color {
+        let mix = ChipMixed {
+            color: mixed(ed, ids, |n| n.style.stroke.map(|c| (c.r, c.g, c.b))),
+            alpha: mixed(ed, ids, |n| n.style.stroke.map(|c| c.a)),
+        };
+        if let Some(nc) = color_chip_with(ui, ed, c, w, None, mix).color {
             apply(ed, "stroke", ids, |n| n.style.stroke = Some(nc));
         }
     });
@@ -1696,8 +1952,13 @@ fn stroke(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     }
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
+        let mode = NumMode {
+            mixed: mixed(ed, ids, |n| n.style.stroke_width),
+            ..Default::default()
+        };
         if s.stroke_sides.is_none()
-            && let Some(v) = num_field(ui, ed, "Weight", s.stroke_width, 0.1, 0.0..=500.0, w)
+            && let Some(v) =
+                num_field_with(ui, ed, "Weight", mode, s.stroke_width, 0.1, 0.0..=500.0, w)
         {
             apply(ed, "stroke width", ids, |n| n.style.stroke_width = v);
         }
@@ -1759,11 +2020,16 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
     grid_row(ui, |ui| {
         let w = cols(ui, 2);
         let op = first.style.opacity * 100.0;
-        if let Some(v) = num_input(ui, ed, "Opacity", "%", op, 0.5, 0.0..=100.0, w) {
+        let mode = NumMode {
+            mixed: mixed(ed, ids, |n| n.style.opacity),
+            ..Default::default()
+        };
+        if let Some(v) = num_input_with(ui, ed, "Opacity", "%", mode, op, 0.5, 0.0..=100.0, w) {
             apply(ed, "opacity", ids, |n| n.style.opacity = v / 100.0);
         }
         let opts: Vec<(BlendMode, &str)> = BlendMode::ALL.iter().map(|b| (*b, b.label())).collect();
-        if let Some(v) = combo(ui, "blend", first.style.blend, &opts, w) {
+        let blend_mixed = mixed(ed, ids, |n| n.style.blend);
+        if let Some(v) = combo_mixed(ui, "blend", first.style.blend, &opts, w, blend_mixed) {
             apply(ed, "blend", ids, |n| n.style.blend = v);
         }
     });
@@ -1779,10 +2045,15 @@ fn appearance(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         let w = cols(ui, 2);
         ui.add_enabled_ui(!per_corner, |ui| {
             picker::field(ui, ed, ids, first, "borderRadius", w, |ui, ed| {
-                if let Some(v) = num_field(
+                let mode = NumMode {
+                    mixed: mixed(ed, ids, |n| n.style.corner_radius),
+                    ..Default::default()
+                };
+                if let Some(v) = num_field_with(
                     ui,
                     ed,
                     "Radius",
+                    mode,
                     first.style.corner_radius,
                     0.5,
                     0.0..=1e4,
@@ -1862,7 +2133,7 @@ fn border_widths(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
 }
 
 /// The eye toggle that hides a row without removing it, as in Paper.
-fn visibility(ui: &mut Ui, visible: bool) -> bool {
+pub(super) fn visibility(ui: &mut Ui, visible: bool) -> bool {
     let icon = if visible {
         theme::Icon::Eye
     } else {
@@ -1903,6 +2174,12 @@ fn outline_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node) {
         }
     });
     let Some(o) = o else { return };
+    if mixed(ed, ids, |n| n.style.outline) {
+        if replace_mixed(ui, "outlines") {
+            apply(ed, "outline", ids, |n| n.style.outline = Some(o));
+        }
+        return;
+    }
     grid_row(ui, |ui| {
         let w = ui.available_width() - FIELD_H - GAP;
         if let Some(c) = color_chip(ui, ed, o.color, w, None).color {
@@ -1966,14 +2243,51 @@ fn shadow_section(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], first: &Node, in
         .enumerate()
         .filter(|(_, s)| s.inset == inset)
         .collect();
+    let of_kind = |n: &Node| -> Vec<Shadow> {
+        n.style
+            .shadows
+            .iter()
+            .copied()
+            .filter(|s| s.inset == inset)
+            .collect()
+    };
+    if mixed(ed, ids, of_kind) {
+        if replace_mixed(ui, &format!("{noun}s")) {
+            let mine: Vec<Shadow> = list.iter().map(|(_, s)| *s).collect();
+            apply(ed, "shadows", ids, |n| {
+                n.style.shadows.retain(|s| s.inset != inset);
+                n.style.shadows.extend(mine.iter().copied());
+            });
+        }
+        return;
+    }
+    let scope = if inset { "shadows-inner" } else { "shadows" };
+    let many = list.len() > 1;
+    let mut moved = None;
     for (i, sh) in list {
         ui.push_id(("shadow", inset, i), |ui| {
-            shadow_row(ui, ed, ids, i, &sh, noun)
+            reorder::row(ui, scope, i, (i, i + 1), many, &mut moved, |ui, grip| {
+                shadow_row(ui, ed, ids, i, &sh, noun, grip)
+            })
         });
+    }
+    if let Some((from, slot)) = moved {
+        apply(ed, "shadows", ids, |n| {
+            reorder::move_to_slot(&mut n.style.shadows, from, slot)
+        });
+        ed.history.seal();
     }
 }
 
-fn shadow_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], i: usize, sh: &Shadow, noun: &str) {
+fn shadow_row(
+    ui: &mut Ui,
+    ed: &mut Editor,
+    ids: &[NodeId],
+    i: usize,
+    sh: &Shadow,
+    noun: &str,
+    grip: &reorder::Grip,
+) {
     let set = |ed: &mut Editor, f: &dyn Fn(&mut Shadow)| {
         apply(ed, "shadows", ids, |n| {
             if let Some(s) = n.style.shadows.get_mut(i) {
@@ -1983,6 +2297,7 @@ fn shadow_row(ui: &mut Ui, ed: &mut Editor, ids: &[NodeId], i: usize, sh: &Shado
         });
     };
     grid_row(ui, |ui| {
+        grip.show(ui);
         let w = ui.available_width() - (FIELD_H + GAP) * 2.0;
         if let Some(c) = color_chip(ui, ed, sh.color, w, None).color {
             set(ed, &|s| s.color = c);
