@@ -1,6 +1,6 @@
 # Progress
 
-Last updated: 2026-10-11.
+Last updated: 2026-10-17.
 
 ## Phase 3: local-first design and whiteboard tool
 
@@ -18,7 +18,7 @@ are credited in `THIRD_PARTY.md`.
 | P4: Excalidraw core | ✅ done | `src/render/rough.rs`, `src/connector.rs`, `src/editor/whiteboard.rs`, `src/library.rs`, `src/ui/library.rs`, `tests/excalidraw.rs`, `milestone4_whiteboard.png`, `THIRD_PARTY.md` |
 | P5: inspector, layers drag-reorder, command palette, shortcuts | ✅ done | `src/ui/{inspector,palette}.rs`, `src/ui/mod.rs` (layers drag, help), `src/editor/{commands,shortcuts}.rs`, `src/macos.rs`, `tests/workflow.rs`, `milestone5_palette.png`, `milestone5_shortcuts.png`, `milestone5_inspector.png` |
 | P6: import/export (PNG/SVG/PDF, .excalidraw, SVG), cross-project paste | ✅ done | `src/io/{pdf,export,excalidraw,svg_import,clipboard}.rs`, inspector Export section, CLI `--export*`/`--import`, `tests/io.rs`, `milestone6_*.png` |
-| P7: MCP server for AI agents (Paper-compatible tools, HTTP + stdio bridge) | ✅ done on Linux; ⏳ Mac run pending (steps below) | `analysis/paper-mcp.md`, `src/mcp/`, `src/bin/sketch-rs-mcp.rs`, `tests/mcp.rs`, `milestone7_mcp.png`, `milestone7_mcp_live_xvfb.png` |
+| P7: MCP server for AI agents (Paper-compatible tools, HTTP + stdio bridge) | ✅ done on Linux and Windows; ⏳ Mac run pending (steps below) | `analysis/paper-mcp.md`, `src/mcp/`, `src/bin/sketch-rs-mcp.rs`, `tests/mcp.rs`, `milestone7_mcp.png`, `milestone7_mcp_live_xvfb.png`, `milestone7_mcp_live_windows_arm64.png` |
 
 ### P7 notes: MCP server
 
@@ -73,7 +73,7 @@ are credited in `THIRD_PARTY.md`.
 
   Done when the "Mac check" project is open in the window with the "Hello" frame and its
   heading (and the sticky note) visible, and ⌘Z removes each agent edit in one step.
-* **Not carried over**: comments, design tokens, AI image generation, video export, teams;
+* **Not carried over**: AI image generation, video export, teams;
   moving layers between pages; remote image URLs (see README Known gaps).
 
 ### P6 notes
@@ -215,6 +215,37 @@ are credited in `THIRD_PARTY.md`.
 * 10k elements (`tests/perf.rs`, release): cached frame ~3 ms, first frame at a new zoom
   octave ~140 ms, one edited node re-tessellates one node, panning uploads nothing.
 * Not yet run on Mac hardware (no Mac available to this session); see README Known gaps.
+
+### Windows verification log (2026-10-17)
+
+* Machine: Windows 11 Pro ARM64, Snapdragon X Elite (X1E80100), Adreno X1-85 (driver
+  31.0.133.1), 150% display scaling. Rust 1.98.1 `aarch64-pc-windows-msvc`, Visual Studio
+  Build Tools 2022 with the ARM64 tools.
+* `cargo build --release`: native ARM64 binaries (PE machine `0xAA64`), no warnings.
+* `PAPER_RS_REQUIRE_GPU=1 cargo test`: 162 tests (108 unit + 54 integration), all passing;
+  the GPU tests ran on the Adreno. pdftoppm is not installed, so the PDF test checked
+  structure only.
+* Rendering matches the Linux (lavapipe) references. Of the 26 PNGs the tests write, one
+  (`m6_export_svg_via_resvg.png`) is byte-identical and the others have at most 0.0031% of
+  pixels differing by more than 16/255 (anti-aliasing), except the home and trash screens,
+  which differ only in the printed projects-folder path. `m6_export.svg` matches the
+  committed file; `m6_launch_plan.paper-rs` differs in the last digit of three ink pressures
+  (platform libm rounding). The regenerated files were not committed.
+* `cargo clippy --all-targets`: one warning, `clippy::drop_non_drop` at `tests/perf.rs:105`
+  (clippy 1.98; the code has no platform `cfg`), left as is.
+* x64: `cargo build --release --target x86_64-pc-windows-msvc` builds (PE machine `0x8664`)
+  and `--screenshot --demo` renders on the Adreno under x64 emulation. Not run on x64
+  hardware.
+* Real window: `paper-rs --demo` opens and draws at 150% scaling; wgpu picks the Adreno
+  Vulkan driver. The MCP server listens on `127.0.0.1:29980`. With `WGPU_BACKEND=dx12` the
+  window runs on DirectX 12, and headless renders on DX12 and GL (via D3D12) match the
+  Vulkan one to within 1/255 per channel.
+* MCP end to end: Claude Code (`claude -p` with `--mcp-config`) created the "Windows check"
+  project, a "Hello" artboard and its heading over HTTP, then a sticky note through
+  `paper-rs-mcp.exe`. Both appeared live in the window and the project autosaved
+  (`docs/screenshots/milestone7_mcp_live_windows_arm64.png`).
+* Both binaries are console programs (PE subsystem 3), so starting `paper-rs.exe` from
+  Explorer also opens a console window (README Known gaps).
 
 ## Phase 2 (Sketch 0.1) record
 

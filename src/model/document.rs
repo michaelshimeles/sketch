@@ -1,6 +1,6 @@
 //! The document arena: nodes keyed by id plus ordered child lists.
 
-use super::node::{Node, NodeId};
+use super::node::{Color, Node, NodeId};
 use crate::geom::{Rect, V2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -12,6 +12,9 @@ pub struct Document {
     /// Top-level nodes in paint order, bottom to top.
     pub root: Vec<NodeId>,
     pub next_id: u64,
+    /// The page's canvas color. None follows the app's canvas setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Color>,
 }
 
 impl Default for Document {
@@ -21,6 +24,7 @@ impl Default for Document {
             nodes: HashMap::new(),
             root: Vec::new(),
             next_id: 1,
+            background: None,
         }
     }
 }

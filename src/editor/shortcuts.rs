@@ -59,6 +59,8 @@ pub enum Action {
     ToggleUi,
     ToggleHelp,
     ToggleGrid,
+    ToggleGuides,
+    ToggleComments,
     SelectNext,
     SelectPrev,
     SelectParent,
@@ -133,7 +135,9 @@ fn bindings() -> Vec<(Key, Chord, Action, &'static str)> {
         (Char('l'), SHIFT, A::Tool(Tool::Arrow), "Arrow tool"),
         (Char('s'), PLAIN, A::Tool(Tool::Sticky), "Sticky note"),
         (Char('k'), PLAIN, A::Tool(Tool::Laser), "Laser pointer"),
-        (Char('1'), PLAIN, A::Tool(Tool::Select), "Select tool"),
+        (Char('c'), PLAIN, A::Tool(Tool::Comment), "Comment"),
+        (Char('g'), PLAIN, A::Tool(Tool::Generate), "Generate image"),
+        (Char('1'), PLAIN, A::Tool(Tool::Select), "Move tool"),
         (Char('2'), PLAIN, A::Tool(Tool::Rect), "Rectangle tool"),
         (Char('3'), PLAIN, A::Tool(Tool::Diamond), "Diamond tool"),
         (Char('4'), PLAIN, A::Tool(Tool::Ellipse), "Ellipse tool"),
@@ -160,10 +164,11 @@ fn bindings() -> Vec<(Key, Chord, Action, &'static str)> {
         (Char('c'), CMD_ALT_SHIFT, A::CopyAsSvg, "Copy as SVG"),
         (Char('/'), CMD_SHIFT, A::CommandPalette, "Command palette"),
         (Char('r'), CMD, A::Rename, "Rename layer"),
-        (Char('\\'), CMD, A::ToggleUi, "Show / hide UI"),
+        (Char('\\'), CMD, A::ToggleUi, "Show / hide sidebars"),
         (Char('/'), CMD, A::ToggleHelp, "Keyboard shortcuts"),
         (Char('?'), SHIFT, A::ToggleHelp, "Keyboard shortcuts"),
         (Char('\''), CMD_SHIFT, A::ToggleGrid, "Show / hide dot grid"),
+        (Char('c'), SHIFT, A::ToggleComments, "Show / hide comments"),
         (Tab, PLAIN, A::SelectNext, "Select next sibling"),
         (Tab, SHIFT, A::SelectPrev, "Select previous sibling"),
         (Enter, SHIFT, A::SelectParent, "Select parent"),
@@ -298,6 +303,12 @@ fn bindings() -> Vec<(Key, Chord, Action, &'static str)> {
         (Char('x'), CMD_SHIFT, A::Strikethrough, "Strikethrough"),
         (Char('k'), CMD_SHIFT, A::PlaceImage, "Place image…"),
         (Char('\''), CMD, A::ToggleSnapping, "Toggle snapping"),
+        (
+            Char('g'),
+            CMD_ALT_SHIFT,
+            A::ToggleGuides,
+            "Show / hide layout guides",
+        ),
     ]
 }
 
@@ -419,6 +430,8 @@ pub fn category(a: Action) -> &'static str {
         | A::ZoomSelection
         | A::ToggleSnapping
         | A::ToggleGrid
+        | A::ToggleGuides
+        | A::ToggleComments
         | A::ToggleUi
         | A::ToggleHelp
         | A::NextPage
@@ -601,6 +614,8 @@ pub fn menus() -> Vec<(&'static str, Vec<MenuEntry>)> {
                 S,
                 I("Snapping", A::ToggleSnapping),
                 I("Dot Grid", A::ToggleGrid),
+                I("Layout Guides", A::ToggleGuides),
+                I("Comments", A::ToggleComments),
                 I("Show/Hide UI", A::ToggleUi),
                 I("Keyboard Shortcuts", A::ToggleHelp),
             ],

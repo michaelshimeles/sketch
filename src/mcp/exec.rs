@@ -169,7 +169,7 @@ pub fn node_key(ed: &Editor, page: usize, id: NodeId) -> String {
     format!("{}:{}", page_prefix(ed, page), id.0)
 }
 
-fn find_page(ed: &Editor, key: &str) -> Result<usize, String> {
+pub(super) fn find_page(ed: &Editor, key: &str) -> Result<usize, String> {
     let key = key.trim();
     ed.pages
         .iter()
@@ -204,7 +204,11 @@ fn page_arg(ed: &Editor, a: &Args) -> Result<usize, String> {
 }
 
 /// Resolve a node id string to (page index, node id).
-fn resolve(ed: &Editor, key: &str, default_page: usize) -> Result<(usize, NodeId), String> {
+pub(super) fn resolve(
+    ed: &Editor,
+    key: &str,
+    default_page: usize,
+) -> Result<(usize, NodeId), String> {
     let key = key.trim().trim_start_matches('#');
     let (page, num) = match key.split_once(':') {
         Some((p, n)) => (find_page(ed, p)?, n),
@@ -243,6 +247,13 @@ fn resolve_all(
 
 /// Run one tool. Errors are returned as messages for the agent.
 pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
+    call_as(host, name, args, None)
+}
+
+/// Run one tool for the MCP client named `client`, who is the author of any comment the
+/// call writes.
+pub fn call_as(host: &mut dyn Host, name: &str, args: &Value, client: Option<&str>) -> ToolResult {
+    let _agent = super::comments::scope(client);
     let empty = Map::new();
     let a = Args(args.as_object().unwrap_or(&empty));
     match name {
@@ -255,6 +266,8 @@ pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
             check_file(host, &a)?;
             let ed = host.editor();
             ed.commit_pending();
+            // Styles in this call resolve `var(--token)` against the project's tokens.
+            let _tokens = crate::tokens::scope(&ed.tokens);
             // The first content on the page the user is looking at is brought into view.
             let was_empty = ed.doc.root.is_empty();
             let r = match name {
@@ -268,6 +281,15 @@ pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
                 "get_screenshot" => screenshot(host, &a),
                 "get_jsx" => jsx(host, &a),
                 "get_computed_styles" => computed_styles(ed, &a),
+                "get_tokens" => super::tokens::get_tokens(ed, a.0),
+                "create_tokens" => super::tokens::create_tokens(ed, a.0),
+                "set_tokens" => super::tokens::set_tokens(ed, a.0),
+                "list_comment_threads" => super::comments::list_threads(ed, a.0),
+                "get_comment_thread" => super::comments::get_thread(ed, a.0),
+                "list_comment_thread_authors" => super::comments::list_authors(ed, a.0),
+                "set_comment_thread_status" => super::comments::set_status(ed, a.0),
+                "reply_to_comment_thread" => super::comments::reply(ed, a.0),
+                "set_comment_reaction" => super::comments::react(ed, a.0),
                 "get_fill_image" => fill_image(ed, &a),
                 "find_nodes" => find_nodes(ed, &a),
                 "export" => export(host, &a),
@@ -483,6 +505,13 @@ fn basic_info(host: &mut dyn Host, a: &Args) -> ToolResult {
             })
         })
         .collect();
+    // Families the page's text renders with; Inter always, since it is the default.
+    let mut fonts: BTreeSet<String> = BTreeSet::from(["Inter".to_string()]);
+    for n in doc.nodes.values().filter(|n| n.kind.text().is_some()) {
+        let ts = &n.text_style;
+        let face = crate::fonts::resolve(ts.font_family.as_deref(), ts.weight(), ts.italic);
+        fonts.insert(crate::fonts::family_name(face));
+    }
     let (file_id, file_name, path) = match project {
         Some((id, name, dir)) => (json!(id), json!(name), json!(dir)),
         None => (Value::Null, json!(doc.name), Value::Null),
@@ -496,7 +525,9 @@ fn basic_info(host: &mut dyn Host, a: &Args) -> ToolResult {
         "nodeCount": doc.nodes.len(),
         "artboards": artboards,
         "otherTopLevelLayers": others,
-        "fontFamilies": ["Inter"],
+        "fontFamilies": fonts,
+        "tokens": super::tokens::summary(ed),
+        "openCommentThreads": ed.comments.threads.iter().filter(|t| t.status == crate::comments::Status::Open && ed.pages.iter().any(|p| p.id == t.page)).count(),
         "selectionCount": if page == ed.active_page { ed.selection.len() } else { 0 },
         "nodeIdFormat": "\"<page>:<n>\", e.g. \"".to_string() + &node_key(ed, page, NodeId(1)) + "\"",
     }))
@@ -690,14 +721,9 @@ fn computed_styles(ed: &mut Editor, a: &Args) -> ToolResult {
         let (page, id) = resolve(ed, &k, def)?;
         let doc = ed.page_doc(page);
         let n = doc.get(id).unwrap();
-        out.insert(
-            node_key(ed, page, id),
-            Value::Object(css::computed(
-                n,
-                parent_layout(doc, n).as_ref(),
-                n.parent.is_none(),
-            )),
-        );
+        let mut styles = css::computed(n, parent_layout(doc, n).as_ref(), n.parent.is_none());
+        super::tokens::annotate(n, &mut styles);
+        out.insert(node_key(ed, page, id), Value::Object(styles));
     }
     text(Value::Object(out))
 }
@@ -840,20 +866,26 @@ fn font_info(a: &Args) -> ToolResult {
         .strs("familyNames")?
         .iter()
         .map(|f| {
-            let inter = f.trim().eq_ignore_ascii_case("inter");
+            let name = f.trim().trim_matches(['"', '\'']);
+            let styles: Vec<Value> = crate::fonts::styles(name)
+                .into_iter()
+                .map(|(w, italic)| {
+                    json!({"weight": w, "style": if italic { "italic" } else { "normal" }})
+                })
+                .collect();
+            let available = crate::fonts::is_available(name);
             json!({
                 "family": f,
-                "available": inter,
-                "styles": if inter { json!([
-                    {"weight": 400, "style": "normal"}, {"weight": 700, "style": "normal"},
-                    {"weight": 400, "style": "italic"}, {"weight": 700, "style": "italic"}]) } else { json!([]) },
-                "note": if inter { "" } else { "not available; text renders in Inter" },
+                "available": available,
+                "styles": styles,
+                "note": if available { "" } else { "not installed; text renders in Inter" },
             })
         })
         .collect();
-    text(
-        json!({"families": fams, "weights": "fontWeight ≥ 600 renders bold, below renders regular"}),
-    )
+    text(json!({
+        "families": fams,
+        "weights": "fontWeight picks the nearest installed weight, as CSS does",
+    }))
 }
 
 fn guide(a: &Args) -> ToolResult {
@@ -1172,7 +1204,7 @@ fn remember_stretch(page_id: &str, id: NodeId, styles: &Styles) {
 }
 
 /// Recompute a text node's box from its content (inside a transaction).
-fn fit_text(tx: &mut Tx, id: NodeId, keep_height: bool) {
+pub(super) fn fit_text(tx: &mut Tx, id: NodeId, keep_height: bool) {
     let Some(n) = tx.doc().get(id) else { return };
     let NodeKind::Text { auto_width, .. } = n.kind else {
         return;
@@ -1195,7 +1227,7 @@ fn fit_text(tx: &mut Tx, id: NodeId, keep_height: bool) {
 
 /// Lay out the outermost auto-layout frame around `id` until it settles (hug sizes depend on
 /// wrapped text heights, which depend on fill widths).
-fn relayout(tx: &mut Tx, id: Option<NodeId>) {
+pub(super) fn relayout(tx: &mut Tx, id: Option<NodeId>) {
     let Some(mut top) = id.filter(|i| tx.doc().get(*i).is_some()) else {
         return;
     };
@@ -1218,7 +1250,7 @@ fn relayout(tx: &mut Tx, id: Option<NodeId>) {
 
 /// Where new content goes and how it sizes there.
 #[derive(Clone)]
-struct Parent {
+pub(super) struct Parent {
     id: Option<NodeId>,
     layout: Option<AutoLayout>,
     size: Option<(f64, f64)>,
@@ -1229,7 +1261,7 @@ struct Parent {
 }
 
 impl Parent {
-    fn of(doc: &Document, page_id: &str, id: Option<NodeId>) -> Parent {
+    pub(super) fn of(doc: &Document, page_id: &str, id: Option<NodeId>) -> Parent {
         match id.and_then(|i| doc.get(i)) {
             None => Parent {
                 id: None,
@@ -1250,7 +1282,7 @@ impl Parent {
             },
         }
     }
-    fn ctx(&self) -> Context {
+    pub(super) fn ctx(&self) -> Context {
         Context {
             parent_layout: self.layout,
             parent_size: self.size,
@@ -1490,6 +1522,8 @@ struct Builder<'t, 'a> {
     page_id: String,
     ignored: BTreeSet<String>,
     warnings: Vec<String>,
+    /// Absolute nodes and their `right` / `bottom` offsets, settled once the layout is done.
+    absolute: Vec<(NodeId, Option<f64>, Option<f64>)>,
 }
 
 impl Builder<'_, '_> {
@@ -1507,14 +1541,20 @@ impl Builder<'_, '_> {
 
     /// Positioning that needs the final size (right/bottom).
     fn place(&mut self, id: NodeId, a: &css::Applied, parent: &Parent) {
-        if let (Some(ps), true) = (parent.size, a.right.is_some() || a.bottom.is_some()) {
-            let n = self.tx.node_mut(id).unwrap();
-            if let Some(r) = a.right {
-                n.rect.x = ps.0 - n.rect.w - r;
-            }
-            if let Some(b) = a.bottom {
-                n.rect.y = ps.1 - n.rect.h - b;
-            }
+        let anchored = a.right.is_some() || a.bottom.is_some();
+        if anchored && let Some(ps) = parent.size {
+            pin(self.tx.node_mut(id).unwrap(), ps, a.right, a.bottom);
+        }
+        // Auto layout skips absolute nodes, and the node or its parent may still grow to fit
+        // content added later (hug sizing): settle them after the relayout.
+        if anchored
+            || self
+                .tx
+                .doc()
+                .get(id)
+                .is_some_and(|n| n.layout_child.absolute)
+        {
+            self.absolute.push((id, a.right, a.bottom));
         }
     }
 
@@ -1887,7 +1927,7 @@ impl Builder<'_, '_> {
             if matches!(k.as_str(), "width" | "height" | "style") {
                 continue;
             }
-            open += &format!(" {k}=\"{}\"", v.replace('"', "&quot;"));
+            open += &format!(" {}=\"{}\"", svg_attr_name(k), v.replace('"', "&quot;"));
         }
         if !el.attrs.iter().any(|(k, _)| k == "xmlns") {
             open += " xmlns=\"http://www.w3.org/2000/svg\"";
@@ -1996,6 +2036,9 @@ fn clone_subtree(
         let mut c = n.clone();
         c.id = map[&n.id];
         c.children = n.children.iter().map(|x| map[x]).collect();
+        if let Some(prototype) = &mut c.prototype {
+            prototype.remap_layers(&map, true);
+        }
         if let NodeKind::Connector { start, end, .. } = &mut c.kind {
             for b in [start, end].into_iter().flatten() {
                 if let Some(nn) = map.get(&b.node) {
@@ -2091,6 +2134,51 @@ fn create_artboard(ed: &mut Editor, a: &Args) -> ToolResult {
     text(v)
 }
 
+/// Place a node `right` / `bottom` away from its parent's far edges.
+fn pin(n: &mut Node, parent_size: (f64, f64), right: Option<f64>, bottom: Option<f64>) {
+    if let Some(r) = right {
+        n.rect.x = parent_size.0 - n.rect.w - r;
+    }
+    if let Some(b) = bottom {
+        n.rect.y = parent_size.1 - n.rect.h - b;
+    }
+}
+
+/// Settle absolute nodes after the relayout, in two passes. Auto layout skips absolute
+/// children, so an absolute frame with auto layout has not arranged its children or found its
+/// hug size yet.
+///
+/// 1. Lay out every absolute frame. `absolute` is in build order (children before their
+///    parents), so inner frames reach their size before the frames that hug them.
+/// 2. Place right/bottom-anchored nodes again, now that every parent has its final size.
+///
+/// Absolute nodes are out of the flow, so neither pass changes another node's size.
+fn settle_absolute(tx: &mut Tx, absolute: &[(NodeId, Option<f64>, Option<f64>)]) {
+    for &(id, _, _) in absolute {
+        if tx.doc().get(id).is_some_and(|n| n.layout.is_some()) {
+            for _ in 0..6 {
+                if !crate::layout::layout_frame(tx, id) {
+                    break;
+                }
+            }
+        }
+    }
+    for &(id, right, bottom) in absolute {
+        if right.is_none() && bottom.is_none() {
+            continue;
+        }
+        let Some(parent) = tx.doc().get(id).and_then(|n| n.parent) else {
+            continue;
+        };
+        let Some(ps) = tx.doc().get(parent).map(|p| (p.rect.w, p.rect.h)) else {
+            continue;
+        };
+        if let Some(n) = tx.node_mut(id) {
+            pin(n, ps, right, bottom);
+        }
+    }
+}
+
 fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
     let def = page_arg(ed, a)?;
     let src = a.req_str("html")?;
@@ -2150,6 +2238,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 page_id: page_id.clone(),
                 ignored: BTreeSet::new(),
                 warnings: Vec::new(),
+                absolute: Vec::new(),
             };
             let flex = parent.layout.is_some();
             let made = b.nodes(&tree, &inherited, &parent, &mut index, flex);
@@ -2175,6 +2264,7 @@ fn write_html(ed: &mut Editor, a: &Args) -> ToolResult {
                 }
             }
             relayout(b.tx, parent_id.or(made.first().copied()));
+            settle_absolute(b.tx, &b.absolute);
             let (ig, w) = (b.ignored, b.warnings);
             (made, ig, w)
         })
@@ -2754,6 +2844,19 @@ fn undo_redo(ed: &mut Editor, a: &Args, undo: bool) -> ToolResult {
         (ed.history.generation() != before).then(|| ed.status.clone())
     });
     text(json!({"done": label.is_some(), "what": label}))
+}
+
+/// The HTML parser lowercases attribute names. Put the `<svg>` attributes that SVG spells in
+/// camelCase back in their case before the markup goes to usvg, like the HTML spec's "adjust SVG
+/// attributes" step. Without this, `viewbox` is ignored and the content is not scaled.
+fn svg_attr_name(k: &str) -> &str {
+    match k {
+        "viewbox" => "viewBox",
+        "preserveaspectratio" => "preserveAspectRatio",
+        "baseprofile" => "baseProfile",
+        "zoomandpan" => "zoomAndPan",
+        _ => k,
+    }
 }
 
 #[cfg(test)]

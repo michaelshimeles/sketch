@@ -114,10 +114,10 @@ pub fn panel(ui: &mut Ui, ed: &mut Editor, st: &mut UiState) {
                             let (rect, resp) = ui
                                 .allocate_exact_size(egui::vec2(TILE, TILE), egui::Sense::click());
                             let bg = if resp.hovered() { p.hover } else { p.control };
-                            ui.painter().rect_filled(rect, 8.0, bg);
+                            ui.painter().rect_filled(rect, theme::CARD_RADIUS, bg);
                             ui.painter().rect_stroke(
                                 rect,
-                                8.0,
+                                theme::CARD_RADIUS,
                                 egui::Stroke::new(1.0, p.separator),
                                 egui::StrokeKind::Inside,
                             );

@@ -3,8 +3,10 @@
 use super::gpu::CanvasRenderer;
 use super::scene;
 use crate::editor::Editor;
-use crate::geom::v2;
+use crate::geom::{Camera, v2};
+use crate::model::document::Document;
 use crate::ui::{self, UiState};
+use std::sync::Arc;
 
 pub struct Painter {
     pub canvas: CanvasRenderer,
@@ -20,6 +22,9 @@ pub struct Layout {
     pub output: egui::FullOutput,
     /// Canvas rect in logical px.
     pub canvas: egui::Rect,
+    preview: bool,
+    light_canvas: bool,
+    prototype_view: Option<(Arc<Document>, Camera, egui::Rect)>,
 }
 
 /// Run the egui UI, then sync the editor viewport to the canvas rect.
@@ -29,6 +34,7 @@ pub fn layout(
     ed: &mut Editor,
     st: &mut UiState,
 ) -> Layout {
+    crate::theme::set_preference(ctx, st.options.theme);
     let mut canvas = egui::Rect::NOTHING;
     let output = ctx.run_ui(input, |ui| {
         canvas = ui::draw(ui, ed, st);
@@ -41,7 +47,16 @@ pub fn layout(
         ed.pending_fit = false;
         ed.zoom_to_fit();
     }
-    Layout { output, canvas }
+    Layout {
+        output,
+        canvas,
+        preview: st.preview,
+        light_canvas: st.uses_light_canvas(ctx),
+        prototype_view: st.player.as_ref().map(|player| {
+            let (camera, viewport) = player.viewport(canvas);
+            (player.doc.clone(), camera, viewport)
+        }),
+    }
 }
 
 impl Painter {
@@ -68,29 +83,54 @@ impl Painter {
         show_grid: bool,
     ) {
         let ppp = layout.output.pixels_per_point;
-        let offset = v2(layout.canvas.min.x as f64, layout.canvas.min.y as f64);
-        let frame = scene::canvas(ed, &mut self.cache, offset, show_grid);
         let mut enc = device.create_command_encoder(&Default::default());
         let bg = if self.transparent {
-            [0.0; 4]
+            wgpu::Color::TRANSPARENT
         } else {
-            scene::CANVAS_BG.to_f32(1.0)
+            let [r, g, b, a] = scene::CANVAS_BG.to_f32(1.0);
+            wgpu::Color {
+                r: f64::from(r),
+                g: f64::from(g),
+                b: f64::from(b),
+                a: f64::from(a),
+            }
         };
-        self.canvas.render(
-            device,
-            queue,
-            &mut enc,
-            target,
-            size,
-            ppp,
-            &frame,
-            [
-                bg[0] as f64,
-                bg[1] as f64,
-                bg[2] as f64,
-                if self.transparent { 0.0 } else { 1.0 },
-            ],
-        );
+        // Home has no canvas, though the editor still holds the last document.
+        let load = if layout.canvas.is_positive() {
+            let offset = v2(layout.canvas.min.x as f64, layout.canvas.min.y as f64);
+            let frame = if let Some((doc, camera, viewport)) = layout.prototype_view {
+                scene::prototype_canvas(
+                    &doc,
+                    &mut self.cache,
+                    camera,
+                    viewport,
+                    layout.canvas,
+                    layout.light_canvas,
+                )
+            } else {
+                scene::workspace_canvas(
+                    ed,
+                    &mut self.cache,
+                    offset,
+                    show_grid,
+                    layout.preview,
+                    layout.light_canvas,
+                )
+            };
+            self.canvas.render(
+                device,
+                queue,
+                &mut enc,
+                target,
+                size,
+                ppp,
+                &frame,
+                [bg.r, bg.g, bg.b, bg.a],
+            );
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(bg)
+        };
 
         let mut out = layout.output;
         let prims = ctx.tessellate(out.shapes, ppp);
@@ -111,7 +151,7 @@ impl Painter {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load,
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -171,8 +211,23 @@ pub fn capture(
     ppp: f32,
     prepare: impl FnOnce(&mut Editor),
 ) -> image::RgbaImage {
+    capture_hovering(gpu, ed, st, size_points, ppp, None, prepare)
+}
+
+/// [`capture`] with the pointer resting at `pointer` (in points), for hover states.
+pub fn capture_hovering(
+    gpu: &super::gpu::Headless,
+    ed: &mut Editor,
+    st: &mut UiState,
+    size_points: [f32; 2],
+    ppp: f32,
+    pointer: Option<egui::Pos2>,
+    prepare: impl FnOnce(&mut Editor),
+) -> image::RgbaImage {
     let ctx = egui::Context::default();
     ui::setup_style(&ctx);
+    // Each capture is a still: skip fades and other animations.
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
     let size = [
         (size_points[0] * ppp).round() as u32,
         (size_points[1] * ppp).round() as u32,
@@ -190,6 +245,9 @@ pub fn capture(
             },
         ))
         .collect(),
+        events: pointer
+            .map(|p| vec![egui::Event::PointerMoved(p)])
+            .unwrap_or_default(),
         ..Default::default()
     };
     // egui needs a couple of passes to settle sizes and fonts.

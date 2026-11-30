@@ -9,8 +9,8 @@
 use crate::geom::v2;
 use crate::model::rough::{FillStyle, Rough};
 use crate::model::{
-    Align, AutoLayout, BlendMode, Color, Direction, ImageMode, Node, NodeKind, Paint, Sizing, Stop,
-    TextAlign,
+    Align, AutoLayout, BlendMode, Color, Direction, Filter, FilterKind, ImageMode, LineStyle, Node,
+    NodeKind, Outline, Paint, Shadow, Sizing, Stop, TextAlign,
 };
 use serde_json::{Map, Value};
 
@@ -508,6 +508,8 @@ pub struct Applied {
     /// `right` / `bottom` offsets to resolve once the size is known.
     pub right: Option<f64>,
     pub bottom: Option<f64>,
+    /// Keys removed from `other_css` by `none` or an empty value (not reported as ignored).
+    pub removed: Vec<String>,
 }
 
 fn axis_set(n: &mut Node, axis: usize, s: Sizing) {
@@ -612,6 +614,10 @@ fn rough_mut(n: &mut Node) -> &mut Rough {
 /// text and sticky nodes; box properties to everything else.
 pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applied {
     let mut a = Applied::default();
+    // Design tokens: `var(--name)` resolves against the active token scope, and the node
+    // remembers the original text so it can follow later changes to the token.
+    let resolved = crate::tokens::bind(&mut n.tokens, styles, &mut a.ignored);
+    let styles = resolved.as_slice();
     // Font size first: `em` values elsewhere depend on it.
     if let Some((_, v)) = styles.iter().rev().find(|(k, _)| k == "fontSize") {
         let cur = n.kind.font_size().unwrap_or(16.0);
@@ -838,14 +844,26 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 _ => false,
             },
+            "fontFamily" if is_text => {
+                n.text_style.font_family = match lower.trim() {
+                    "" | "inherit" | "initial" | "unset" => None,
+                    _ => Some(v.trim().to_string()),
+                };
+                true
+            }
             "flexShrink" | "flexBasis" | "boxSizing" | "minWidth" | "minHeight" | "maxWidth"
             | "maxHeight" | "zIndex" | "cursor" | "whiteSpace" | "fontFamily" | "wordBreak"
             | "overflowWrap" => {
-                // Accepted without an equivalent; harmless. fontFamily: Inter is the only face.
-                !matches!(
+                // Preserve unsupported constraints for inspection.
+                if matches!(
                     k.as_str(),
                     "minWidth" | "minHeight" | "maxWidth" | "maxHeight"
-                )
+                ) {
+                    capture_other(n, k, v, &mut a);
+                    false
+                } else {
+                    true
+                }
             }
             "overflow" if n.is_frame() => {
                 if let NodeKind::Frame { clip } = &mut n.kind {
@@ -893,12 +911,13 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
             },
             "color" => true, // inherited by text children; meaningless on boxes
             "fontWeight" if is_text => {
-                let w = match lower.as_str() {
+                let w: f64 = match lower.as_str() {
                     "bold" | "bolder" => 700.0,
                     "normal" | "lighter" => 400.0,
                     _ => v.parse().unwrap_or(400.0),
                 };
                 n.text_style.bold = w >= 600.0;
+                n.text_style.font_weight = Some(w.clamp(1.0, 1000.0) as u16);
                 true
             }
             "fontStyle" if is_text => {
@@ -949,12 +968,163 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
             }
             "fontWeight" | "fontStyle" | "lineHeight" | "letterSpacing" | "textAlign"
             | "textDecoration" => true, // inherited by text children
-            "border" | "outline" | "borderTop" | "borderRight" | "borderBottom" | "borderLeft" => {
-                apply_border(n, v, fs)
+            "border" => apply_border(n, v, fs),
+            "borderTop" | "borderRight" | "borderBottom" | "borderLeft" => {
+                let side = ["borderTop", "borderRight", "borderBottom", "borderLeft"]
+                    .iter()
+                    .position(|s| s == k)
+                    .unwrap_or(0);
+                apply_border_side(n, side, v, fs)
+            }
+            "borderTopWidth" | "borderRightWidth" | "borderBottomWidth" | "borderLeftWidth" => {
+                let side = [
+                    "borderTopWidth",
+                    "borderRightWidth",
+                    "borderBottomWidth",
+                    "borderLeftWidth",
+                ]
+                .iter()
+                .position(|s| s == k)
+                .unwrap_or(0);
+                match length(v, fs) {
+                    Some(w) if w >= 0.0 => {
+                        let mut sides = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
+                        sides[side] = w;
+                        set_sides(n, sides);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "outline" => apply_outline(n, v, fs),
+            "outlineWidth" => match length(v, fs) {
+                Some(w) if w >= 0.0 => {
+                    n.style.outline.get_or_insert_with(Default::default).width = w;
+                    true
+                }
+                _ => false,
+            },
+            "outlineOffset" => match length(v, fs) {
+                Some(o) => {
+                    n.style.outline.get_or_insert_with(Default::default).offset = o;
+                    true
+                }
+                None => false,
+            },
+            "outlineColor" => match color(v) {
+                Some(c) => {
+                    n.style.outline.get_or_insert_with(Default::default).color = c;
+                    true
+                }
+                None => false,
+            },
+            "outlineStyle" => {
+                match outline_style(&lower) {
+                    Some(st) => n.style.outline.get_or_insert_with(Default::default).style = st,
+                    None => n.style.outline = None,
+                }
+                true
+            }
+            "filter" => match filter_list(v, fs, true) {
+                Some((list, drops)) => {
+                    n.style.filters = list;
+                    // drop-shadow() entries are the layer's drop shadows; box shadows and
+                    // inset shadows stay as they are.
+                    n.style.shadows.retain(|s| !s.drop);
+                    n.style.shadows.extend(drops.iter().copied());
+                    true
+                }
+                None => false,
+            },
+            "backdropFilter" => match filter_list(v, fs, false) {
+                Some((list, _)) => {
+                    n.style.backdrop_filters = list;
+                    true
+                }
+                None => false,
+            },
+            "boxShadow" => match shadows(v, fs) {
+                Some(mut list) => {
+                    // Drop shadows come from `filter` and survive a box-shadow change.
+                    list.extend(n.style.shadows.iter().filter(|s| s.drop).copied());
+                    n.style.shadows = list;
+                    true
+                }
+                None => false,
+            },
+            "borderColor" if split_ws(v).len() > 1 => match side_colors(v) {
+                Some(c) => {
+                    set_side_colors(n, c);
+                    true
+                }
+                None => false,
+            },
+            "borderTopColor" | "borderRightColor" | "borderBottomColor" | "borderLeftColor" => {
+                let side = ["borderTopColor", "borderRightColor", "borderBottomColor"]
+                    .iter()
+                    .position(|x| x == k)
+                    .unwrap_or(3);
+                match color(v) {
+                    Some(c) => {
+                        let mut cols = n
+                            .style
+                            .stroke_side_colors
+                            .unwrap_or_else(|| [n.style.stroke.unwrap_or(Color::INK); 4]);
+                        cols[side] = c;
+                        set_side_colors(n, cols);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            "WebkitTextStroke" | "webkitTextStroke" | "textStroke" => apply_text_stroke(n, v, fs),
+            "WebkitTextStrokeWidth" | "webkitTextStrokeWidth" | "textStrokeWidth" => {
+                match length(v, fs) {
+                    Some(w) if w >= 0.0 => {
+                        n.style
+                            .text_stroke
+                            .get_or_insert_with(Default::default)
+                            .width = w;
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "WebkitTextStrokeColor" | "webkitTextStrokeColor" | "textStrokeColor" => match color(v)
+            {
+                Some(c) => {
+                    n.style
+                        .text_stroke
+                        .get_or_insert_with(Default::default)
+                        .color = c;
+                    true
+                }
+                None => false,
+            },
+            "paintOrder" => {
+                // `stroke` first means the stroke paints under the fill.
+                let first = lower.split_whitespace().next().unwrap_or("");
+                let above = !(first == "stroke" || first == "markers");
+                match first {
+                    "normal" | "fill" | "stroke" | "markers" => {
+                        if let Some(t) = n.style.text_stroke.as_mut() {
+                            t.above_fill = above;
+                        } else if !above {
+                            n.style.text_stroke = Some(crate::model::TextStroke {
+                                width: 0.0,
+                                above_fill: false,
+                                ..Default::default()
+                            });
+                        }
+                        true
+                    }
+                    _ => false,
+                }
             }
             "borderColor" | "stroke" => match color(v) {
                 Some(c) => {
                     n.style.stroke = (c.a > 0).then_some(c);
+                    n.style.stroke_side_colors = None;
                     if n.style.stroke_width <= 0.0 {
                         n.style.stroke_width = 1.0;
                     }
@@ -962,12 +1132,21 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 None => false,
             },
-            "borderWidth" | "strokeWidth" => match length(v, fs) {
+            "borderWidth" => match four(v, fs) {
+                Some(w) if w.iter().all(|x| *x >= 0.0) => {
+                    n.style.stroke_align = crate::model::StrokeAlign::Inside;
+                    set_sides(n, w);
+                    if w.iter().any(|x| *x > 0.0) && n.style.stroke.is_none() {
+                        n.style.stroke = Some(Color::INK);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            "strokeWidth" => match length(v, fs) {
                 Some(w) => {
                     n.style.stroke_width = w;
-                    if k == "borderWidth" {
-                        n.style.stroke_align = crate::model::StrokeAlign::Inside;
-                    }
+                    n.style.stroke_sides = None;
                     if w > 0.0 && n.style.stroke.is_none() {
                         n.style.stroke = Some(Color::INK);
                     }
@@ -1094,13 +1273,143 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
                 }
                 Err(_) => false,
             },
-            _ => false,
+            _ => {
+                // No mapping at all (not a layout property that failed its guard): keep the
+                // declaration in `other_css` so it survives, and still report it.
+                if !GUARDED.contains(&k.as_str()) {
+                    capture_other(n, k, v, &mut a);
+                }
+                false
+            }
         };
-        if !ok && !a.ignored.contains(k) {
+        if !ok && !a.ignored.contains(k) && !a.removed.contains(k) {
             a.ignored.push(k.clone());
         }
     }
+    // A token reference on a property Sketch can't use would never have an effect.
+    n.tokens.retain(|k, _| !a.ignored.contains(k));
     a
+}
+
+/// Properties with an arm in `apply` that only fires for some layers (frames, text). A
+/// declaration for another kind of layer falls through to the catch-all, but Sketch deliberately
+/// replaces these (auto layout, text style, fills), so they are not kept as other styles.
+const GUARDED: &[&str] = &[
+    "flexDirection",
+    "flexWrap",
+    "gap",
+    "rowGap",
+    "columnGap",
+    "padding",
+    "paddingTop",
+    "paddingRight",
+    "paddingBottom",
+    "paddingLeft",
+    "paddingInline",
+    "paddingBlock",
+    "justifyContent",
+    "alignItems",
+    "overflow",
+    "backgroundColor",
+    "background",
+    "backgroundImage",
+    "fill",
+    "color",
+    "fontWeight",
+    "fontStyle",
+    "lineHeight",
+    "letterSpacing",
+    "textAlign",
+    "textDecoration",
+    "textDecorationLine",
+];
+
+/// Store (or replace) one declaration in `other_css`. `none` or an empty value removes it;
+/// removing something that was stored counts as handled, anything else stays "unsupported".
+fn capture_other(n: &mut Node, key: &str, value: &str, a: &mut Applied) {
+    let key = camel(key);
+    let value = value.trim();
+    let list = &mut n.style.other_css;
+    let at = list.iter().position(|(k, _)| *k == key);
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        if let Some(i) = at {
+            list.remove(i);
+            a.removed.push(key);
+        }
+    } else if let Some(i) = at {
+        list[i].1 = value.to_string();
+    } else {
+        list.push((key, value.to_string()));
+    }
+}
+
+/// `textStroke` → `text-stroke`; vendor prefixes keep their leading dash.
+pub fn kebab(key: &str) -> String {
+    let mut out = String::new();
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('-');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    for p in ["webkit-", "moz-", "ms-", "o-"] {
+        if out.starts_with(p) {
+            out.insert(0, '-');
+            break;
+        }
+    }
+    out
+}
+
+/// SVG presentation attributes that are safe to pass through on a group. Properties Sketch
+/// already writes itself (fill, stroke, opacity, transform, filter, clip, mask) stay out.
+const SVG_PRESENTATION: &[&str] = &[
+    "clip-rule",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "color-rendering",
+    "cursor",
+    "dominant-baseline",
+    "fill-rule",
+    "font-size-adjust",
+    "font-stretch",
+    "font-variant",
+    "image-rendering",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "pointer-events",
+    "shape-rendering",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dashoffset",
+    "text-anchor",
+    "text-rendering",
+    "vector-effect",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// ` name="value"` attributes for the declarations that are valid SVG presentation attributes.
+/// Everything else is skipped, as are values that reference other resources.
+pub fn svg_attrs(other: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (k, v) in other {
+        let name = kebab(k);
+        if !SVG_PRESENTATION.contains(&name.as_str()) || v.to_ascii_lowercase().contains("url(") {
+            continue;
+        }
+        let v = v
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
+        out.push_str(&format!(" {name}=\"{v}\""));
+    }
+    out
 }
 
 fn set_dash(n: &mut Node, style: &str) {
@@ -1112,10 +1421,328 @@ fn set_dash(n: &mut Node, style: &str) {
     };
 }
 
+/// Set the four border widths: equal sides become the plain stroke width, unequal sides
+/// become `stroke_sides` (the stroke width then holds the largest, for plain renderers).
+fn set_sides(n: &mut Node, w: [f64; 4]) {
+    if w.iter().all(|x| *x == w[0]) {
+        n.style.stroke_width = w[0];
+        n.style.stroke_sides = None;
+    } else {
+        n.style.stroke_width = w.iter().cloned().fold(0.0, f64::max);
+        n.style.stroke_sides = Some(w);
+    }
+}
+
+/// `border-top` (and friends): width for one side, color and style for the whole border.
+fn apply_border_side(n: &mut Node, side: usize, v: &str, fs: f64) -> bool {
+    let lower = v.to_ascii_lowercase();
+    let mut sides = n.style.stroke_sides.unwrap_or([n.style.stroke_width; 4]);
+    if lower == "none" || lower == "0" {
+        sides[side] = 0.0;
+        set_sides(n, sides);
+        return true;
+    }
+    let mut any = false;
+    let mut style = None;
+    for p in split_ws(v) {
+        if let Some(w) = length(&p, fs) {
+            sides[side] = w;
+            any = true;
+        } else if let Some(c) = color(&p) {
+            n.style.stroke = (c.a > 0).then_some(c);
+            any = true;
+        } else if matches!(p.as_str(), "solid" | "dashed" | "dotted" | "double") {
+            style = Some(p);
+            any = true;
+        }
+    }
+    if any {
+        set_sides(n, sides);
+        if n.style.stroke.is_none() && !lower.contains("transparent") {
+            n.style.stroke = Some(Color::INK);
+        }
+        n.style.stroke_align = crate::model::StrokeAlign::Inside;
+        if let Some(st) = style {
+            set_dash(n, &st);
+        }
+    }
+    any
+}
+
+/// `border-color` with 1 to 4 values (top, right, bottom, left).
+fn side_colors(v: &str) -> Option<[Color; 4]> {
+    let c: Vec<Color> = split_ws(v)
+        .iter()
+        .map(|p| color(p))
+        .collect::<Option<_>>()?;
+    Some(match c.as_slice() {
+        [a] => [*a; 4],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d] => [*a, *b, *c, *d],
+        _ => return None,
+    })
+}
+
+/// Set the four border colors: equal sides become the plain border color.
+fn set_side_colors(n: &mut Node, c: [Color; 4]) {
+    if c.iter().all(|x| *x == c[0]) {
+        n.style.stroke = (c[0].a > 0).then_some(c[0]);
+        n.style.stroke_side_colors = None;
+    } else {
+        n.style.stroke_side_colors = Some(c);
+        if n.style.stroke.is_none() {
+            n.style.stroke = Some(c[0]);
+        }
+    }
+    if n.style.stroke_width <= 0.0 && n.style.stroke_sides.is_none() {
+        n.style.stroke_width = 1.0;
+    }
+}
+
+/// `-webkit-text-stroke: <width> <color>` or `none`. `paint-order` is a separate property.
+fn apply_text_stroke(n: &mut Node, v: &str, fs: f64) -> bool {
+    if v.eq_ignore_ascii_case("none") || v == "0" {
+        n.style.text_stroke = None;
+        return true;
+    }
+    let mut t = n.style.text_stroke.unwrap_or_default();
+    let mut any = false;
+    for p in split_ws(v) {
+        if let Some(w) = length(&p, fs) {
+            t.width = w.max(0.0);
+        } else if let Some(c) = color(&p) {
+            t.color = c;
+        } else {
+            return false;
+        }
+        any = true;
+    }
+    if any {
+        t.visible = true;
+        n.style.text_stroke = Some(t);
+    }
+    any
+}
+
+fn outline_style(s: &str) -> Option<LineStyle> {
+    match s {
+        "none" | "hidden" => None,
+        "dashed" => Some(LineStyle::Dashed),
+        "dotted" => Some(LineStyle::Dotted),
+        _ => Some(LineStyle::Solid),
+    }
+}
+
+/// `outline: <width> <style> <color>` or `none`. The offset is a separate property and is kept.
+fn apply_outline(n: &mut Node, v: &str, fs: f64) -> bool {
+    let lower = v.to_ascii_lowercase();
+    if lower == "none" || lower == "0" || lower == "hidden" {
+        n.style.outline = None;
+        return true;
+    }
+    let mut o = Outline {
+        offset: n.style.outline.map_or(0.0, |o| o.offset),
+        ..Outline::default()
+    };
+    let mut any = false;
+    for p in split_ws(v) {
+        let word = p.to_ascii_lowercase();
+        if let Some(w) = length(&p, fs) {
+            o.width = w.max(0.0);
+        } else if let Some(w) = match word.as_str() {
+            "thin" => Some(1.0),
+            "medium" => Some(3.0),
+            "thick" => Some(5.0),
+            _ => None,
+        } {
+            o.width = w;
+        } else if let Some(c) = color(&p) {
+            o.color = c;
+        } else if matches!(
+            word.as_str(),
+            "solid"
+                | "dashed"
+                | "dotted"
+                | "double"
+                | "groove"
+                | "ridge"
+                | "inset"
+                | "outset"
+                | "auto"
+        ) {
+            o.style = outline_style(&word).unwrap_or(LineStyle::Solid);
+        } else {
+            return false;
+        }
+        any = true;
+    }
+    if any {
+        n.style.outline = Some(o);
+    }
+    any
+}
+
+fn angle(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let num = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    if let Some(t) = s.strip_suffix("deg") {
+        return num(t);
+    }
+    if let Some(t) = s.strip_suffix("grad") {
+        return num(t).map(|v| v * 0.9);
+    }
+    if let Some(t) = s.strip_suffix("turn") {
+        return num(t).map(|v| v * 360.0);
+    }
+    if let Some(t) = s.strip_suffix("rad") {
+        return num(t).map(f64::to_degrees);
+    }
+    (s == "0").then_some(0.0)
+}
+
+/// `filter` / `backdrop-filter`: `none` or a space-separated list of blur(), brightness(),
+/// contrast(), grayscale(), hue-rotate(), invert(), saturate() and sepia(). With `allow_drop`
+/// (the layer `filter` only), `drop-shadow(x y [blur] [color])` comes back as outer shadows.
+pub fn filter_list(v: &str, fs: f64, allow_drop: bool) -> Option<(Vec<Filter>, Vec<Shadow>)> {
+    if v.trim().eq_ignore_ascii_case("none") {
+        return Some((Vec::new(), Vec::new()));
+    }
+    let (mut list, mut drops) = (Vec::new(), Vec::new());
+    for item in split_ws(v) {
+        let open = item.find('(')?;
+        let inner = item[open + 1..].strip_suffix(')')?.trim();
+        let name = item[..open].to_ascii_lowercase();
+        let amount = |default: f64| -> Option<f64> {
+            if inner.is_empty() {
+                return Some(default);
+            }
+            let v = match percent(inner) {
+                Some(p) => p * 100.0,
+                None => inner.parse::<f64>().ok()? * 100.0,
+            };
+            (v.is_finite() && v >= 0.0).then_some(v)
+        };
+        let (kind, value) = match name.as_str() {
+            "blur" => (
+                FilterKind::Blur,
+                if inner.is_empty() {
+                    0.0
+                } else {
+                    length(inner, fs).filter(|v| *v >= 0.0)?
+                },
+            ),
+            "brightness" => (FilterKind::Brightness, amount(100.0)?),
+            "contrast" => (FilterKind::Contrast, amount(100.0)?),
+            "saturate" => (FilterKind::Saturate, amount(100.0)?),
+            "grayscale" => (FilterKind::Grayscale, amount(100.0)?.min(100.0)),
+            "invert" => (FilterKind::Invert, amount(100.0)?.min(100.0)),
+            "sepia" => (FilterKind::Sepia, amount(100.0)?.min(100.0)),
+            "hue-rotate" => (
+                FilterKind::HueRotate,
+                if inner.is_empty() { 0.0 } else { angle(inner)? },
+            ),
+            "drop-shadow" if allow_drop => {
+                let mut sh = Shadow {
+                    color: Color::BLACK,
+                    drop: true,
+                    ..Shadow::default()
+                };
+                let mut nums = Vec::new();
+                for p in split_ws(inner) {
+                    if let Some(l) = length(&p, fs) {
+                        nums.push(l);
+                    } else {
+                        sh.color = color(&p)?;
+                    }
+                }
+                match nums.as_slice() {
+                    [x, y] => (sh.x, sh.y, sh.blur) = (*x, *y, 0.0),
+                    [x, y, b] if *b >= 0.0 => (sh.x, sh.y, sh.blur) = (*x, *y, *b),
+                    _ => return None,
+                }
+                drops.push(sh);
+                continue;
+            }
+            _ => return None,
+        };
+        list.push(Filter {
+            kind,
+            value: (value * 1000.0).round() / 1000.0,
+            visible: true,
+        });
+    }
+    (!list.is_empty() || !drops.is_empty()).then_some((list, drops))
+}
+
+/// One filter as CSS: `blur(4px)`, `grayscale(50%)`, `hue-rotate(90deg)`.
+fn filter_css(f: &Filter) -> String {
+    let num = |v: f64| {
+        let r = (v * 100.0).round() / 100.0;
+        if r == r.trunc() {
+            format!("{}", r as i64)
+        } else {
+            format!("{r}")
+        }
+    };
+    match f.kind {
+        FilterKind::Blur => format!("blur({})", px(f.value)),
+        FilterKind::HueRotate => format!("hue-rotate({}deg)", num(f.value)),
+        k => {
+            let name = match k {
+                FilterKind::Brightness => "brightness",
+                FilterKind::Contrast => "contrast",
+                FilterKind::Grayscale => "grayscale",
+                FilterKind::Invert => "invert",
+                FilterKind::Saturate => "saturate",
+                _ => "sepia",
+            };
+            format!("{name}({}%)", num(f.value))
+        }
+    }
+}
+
+/// `box-shadow`: a comma-separated list of `[inset] x y [blur [spread]] [color]`, or `none`.
+pub fn shadows(v: &str, fs: f64) -> Option<Vec<Shadow>> {
+    if v.trim().eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for item in split_top(v, ',') {
+        let mut sh = Shadow {
+            color: Color::BLACK,
+            ..Shadow::default()
+        };
+        let mut nums = Vec::new();
+        for p in split_ws(&item) {
+            if p.eq_ignore_ascii_case("inset") {
+                sh.inset = true;
+            } else if let Some(l) = length(&p, fs) {
+                nums.push(l);
+            } else {
+                sh.color = color(&p)?;
+            }
+        }
+        match nums.as_slice() {
+            [x, y] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, 0.0, 0.0),
+            [x, y, b] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, *b, 0.0),
+            [x, y, b, s] => (sh.x, sh.y, sh.blur, sh.spread) = (*x, *y, *b, *s),
+            _ => return None,
+        }
+        if sh.blur < 0.0 {
+            return None;
+        }
+        out.push(sh);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn apply_border(n: &mut Node, v: &str, fs: f64) -> bool {
     let lower = v.to_ascii_lowercase();
     if lower == "none" || lower == "0" {
         n.style.stroke = None;
+        n.style.stroke_sides = None;
+        n.style.stroke_side_colors = None;
         return true;
     }
     let mut any = false;
@@ -1123,6 +1750,7 @@ fn apply_border(n: &mut Node, v: &str, fs: f64) -> bool {
     for p in split_ws(v) {
         if let Some(w) = length(&p, fs) {
             n.style.stroke_width = w;
+            n.style.stroke_sides = None;
             any = true;
         } else if let Some(c) = color(&p) {
             n.style.stroke = (c.a > 0).then_some(c);
@@ -1286,12 +1914,11 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         NodeKind::Text {
             font_size, align, ..
         } => {
-            put("fontFamily", "Inter".into());
+            let ts = &n.text_style;
+            let face = crate::fonts::resolve(ts.font_family.as_deref(), ts.weight(), ts.italic);
+            put("fontFamily", crate::fonts::family_name(face));
             put("fontSize", px(*font_size));
-            put(
-                "fontWeight",
-                if n.text_style.bold { "700" } else { "400" }.into(),
-            );
+            put("fontWeight", ts.weight().to_string());
             if n.text_style.italic {
                 put("fontStyle", "italic".into());
             }
@@ -1349,10 +1976,111 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
         } else {
             "dashed"
         };
+        if let Some(w) = n.style.stroke_sides {
+            put("borderStyle", kind.into());
+            put("borderColor", color_css(s));
+            if let Some(c) = n.style.stroke_side_colors {
+                put("borderTopColor", color_css(c[0]));
+                put("borderRightColor", color_css(c[1]));
+                put("borderBottomColor", color_css(c[2]));
+                put("borderLeftColor", color_css(c[3]));
+            }
+            for (key, v) in [
+                "borderTopWidth",
+                "borderRightWidth",
+                "borderBottomWidth",
+                "borderLeftWidth",
+            ]
+            .iter()
+            .zip(w)
+            {
+                put(key, px(v));
+            }
+        } else {
+            put(
+                "border",
+                format!("{} {kind} {}", px(n.style.stroke_width), color_css(s)),
+            );
+            if let Some(c) = n.style.stroke_side_colors {
+                put("borderTopColor", color_css(c[0]));
+                put("borderRightColor", color_css(c[1]));
+                put("borderBottomColor", color_css(c[2]));
+                put("borderLeftColor", color_css(c[3]));
+            }
+        }
+    }
+    if let Some(o) = n.style.outline
+        && o.visible
+        && o.width > 0.0
+    {
+        let kind = match o.style {
+            LineStyle::Solid => "solid",
+            LineStyle::Dashed => "dashed",
+            LineStyle::Dotted => "dotted",
+        };
         put(
-            "border",
-            format!("{} {kind} {}", px(n.style.stroke_width), color_css(s)),
+            "outline",
+            format!("{} {kind} {}", px(o.width), color_css(o.color)),
         );
+        if o.offset != 0.0 {
+            put("outlineOffset", px(o.offset));
+        }
+    }
+    // Layer filters, then drop shadows (which follow the drawn shape) as drop-shadow().
+    let mut layer: Vec<String> = n
+        .style
+        .filters
+        .iter()
+        .filter(|f| f.visible)
+        .map(filter_css)
+        .collect();
+    layer.extend(
+        n.style
+            .shadows
+            .iter()
+            .filter(|s| s.visible && s.drop && !s.inset)
+            .map(|s| {
+                format!(
+                    "drop-shadow({} {} {} {})",
+                    px(s.x),
+                    px(s.y),
+                    px(s.blur),
+                    color_css(s.color)
+                )
+            }),
+    );
+    if !layer.is_empty() {
+        put("filter", layer.join(" "));
+    }
+    let backdrop: Vec<String> = n
+        .style
+        .backdrop_filters
+        .iter()
+        .filter(|f| f.visible)
+        .map(filter_css)
+        .collect();
+    if !backdrop.is_empty() {
+        put("backdropFilter", backdrop.join(" "));
+    }
+    let shadow_css: Vec<String> = n
+        .style
+        .shadows
+        .iter()
+        .filter(|s| s.visible && (s.inset || !s.drop))
+        .map(|s| {
+            format!(
+                "{}{} {} {} {} {}",
+                if s.inset { "inset " } else { "" },
+                px(s.x),
+                px(s.y),
+                px(s.blur),
+                px(s.spread),
+                color_css(s.color)
+            )
+        })
+        .collect();
+    if !shadow_css.is_empty() {
+        put("boxShadow", shadow_css.join(", "));
     }
     if let Some(r) = n.style.radii {
         put(
@@ -1385,6 +2113,30 @@ pub fn computed(n: &Node, parent_layout: Option<&AutoLayout>, is_root: bool) -> 
             }
             .into(),
         );
+    }
+    if let Some(t) = n.style.text_stroke
+        && t.visible
+        && t.width > 0.0
+    {
+        m.insert(
+            "WebkitTextStroke".into(),
+            Value::String(format!("{} {}", px(t.width), color_css(t.color))),
+        );
+        m.insert(
+            "paintOrder".into(),
+            Value::String(
+                if t.above_fill {
+                    "normal"
+                } else {
+                    "stroke fill"
+                }
+                .into(),
+            ),
+        );
+    }
+    for (k, v) in &n.style.other_css {
+        m.entry(k.clone())
+            .or_insert_with(|| Value::String(v.clone()));
     }
     m
 }
@@ -1452,7 +2204,8 @@ mod tests {
         assert_eq!(n.style.stroke_width, 2.0);
         assert!(!n.style.dash.is_empty());
         assert_eq!(n.style.corner_radius, 12.0);
-        assert_eq!(a.ignored, vec!["boxShadow".to_string()]);
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert_eq!(n.style.shadows.len(), 1);
         let back = computed(&n, None, true);
         assert_eq!(back["flexDirection"], "column");
         assert_eq!(back["borderRadius"], "12px");
@@ -1474,5 +2227,323 @@ mod tests {
         );
         let r = n.style.rough.unwrap();
         assert_eq!((r.roughness, r.fill_style), (2.0, FillStyle::CrossHatch));
+    }
+
+    fn rect() -> Node {
+        Node::new(NodeId(9), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0))
+    }
+
+    #[test]
+    fn filters_round_trip_through_css() {
+        let mut n = Node::new(NodeId(1), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "filter: blur(4px) grayscale(50%); backdrop-filter: blur(8px) hue-rotate(0.25turn) brightness(1.5)",
+            ),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert_eq!(n.style.filters.len(), 2);
+        assert_eq!(n.style.filters[1].kind, FilterKind::Grayscale);
+        assert_eq!(n.style.filters[1].value, 50.0);
+        assert_eq!(n.style.backdrop_filters[1].value, 90.0);
+        assert_eq!(n.style.backdrop_filters[2].value, 150.0);
+        let c = computed(&n, None, true);
+        assert_eq!(c["filter"], "blur(4px) grayscale(50%)");
+        assert_eq!(
+            c["backdropFilter"],
+            "blur(8px) hue-rotate(90deg) brightness(150%)"
+        );
+        // none clears; garbage is reported and leaves the list alone.
+        let a = apply(
+            &mut n,
+            &parse_inline("filter: sparkle(3)"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["filter".to_string()]);
+        assert_eq!(n.style.filters.len(), 2);
+        apply(&mut n, &parse_inline("filter: none"), &Context::default());
+        assert!(n.style.filters.is_empty());
+        assert!(!computed(&n, None, true).contains_key("filter"));
+    }
+
+    #[test]
+    fn drop_shadow_filter_becomes_a_drop_shadow() {
+        let mut n = Node::new(NodeId(1), NodeKind::Rect, Rect::new(0.0, 0.0, 10.0, 10.0));
+        let a = apply(
+            &mut n,
+            &parse_inline("filter: blur(2px) drop-shadow(1px 2px 3px #ff0000)"),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty(), "{:?}", a.ignored);
+        assert!(n.style.shadows[0].drop);
+        assert_eq!(n.style.shadows.len(), 1);
+        assert_eq!((n.style.shadows[0].x, n.style.shadows[0].blur), (1.0, 3.0));
+        let c = computed(&n, None, true);
+        assert_eq!(c["filter"], "blur(2px) drop-shadow(1px 2px 3px #ff0000)");
+        assert!(!c.contains_key("boxShadow"));
+        // A backdrop-filter has no drop-shadow.
+        let a = apply(
+            &mut n,
+            &parse_inline("backdrop-filter: drop-shadow(1px 1px)"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["backdropFilter".to_string()]);
+    }
+
+    #[test]
+    fn box_shadow_lists() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "box-shadow: 0 2px 4px rgba(0,0,0,0.4), inset 1px 2px 3px 4px #ff0000, 5px 6px blue",
+            ),
+            &Context::default(),
+        );
+        assert!(a.ignored.is_empty());
+        let s = &n.style.shadows;
+        assert_eq!(s.len(), 3);
+        assert!(!s[0].inset);
+        assert_eq!(
+            (s[0].x, s[0].y, s[0].blur, s[0].spread),
+            (0.0, 2.0, 4.0, 0.0)
+        );
+        assert_eq!(s[0].color, Color::rgba(0, 0, 0, 102));
+        assert!(s[1].inset);
+        assert_eq!(
+            (s[1].x, s[1].y, s[1].blur, s[1].spread),
+            (1.0, 2.0, 3.0, 4.0)
+        );
+        assert_eq!(s[2].color, Color::rgb(0, 0, 255));
+        let back = computed(&n, None, true);
+        assert_eq!(
+            back["boxShadow"],
+            "0px 2px 4px 0px rgba(0, 0, 0, 0.4), inset 1px 2px 3px 4px #ff0000, 5px 6px 0px 0px #0000ff"
+        );
+        let mut hidden = n.clone();
+        hidden.style.shadows[0].visible = false;
+        hidden.style.shadows[2].visible = false;
+        assert_eq!(
+            computed(&hidden, None, true)["boxShadow"],
+            "inset 1px 2px 3px 4px #ff0000"
+        );
+        apply(
+            &mut n,
+            &parse_inline("box-shadow: none"),
+            &Context::default(),
+        );
+        assert!(n.style.shadows.is_empty());
+        let bad = apply(
+            &mut n,
+            &parse_inline("box-shadow: 1px"),
+            &Context::default(),
+        );
+        assert_eq!(bad.ignored, vec!["boxShadow".to_string()]);
+    }
+
+    #[test]
+    fn outline_properties() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline("outline: 3px dashed #00ff00; outline-offset: 2px"),
+            &Context::default(),
+        );
+        let o = n.style.outline.unwrap();
+        assert_eq!((o.width, o.offset, o.style), (3.0, 2.0, LineStyle::Dashed));
+        assert_eq!(o.color, Color::rgb(0, 255, 0));
+        // The shorthand no longer touches the border.
+        assert!(n.style.stroke.is_none());
+        let back = computed(&n, None, true);
+        assert_eq!(back["outline"], "3px dashed #00ff00");
+        assert_eq!(back["outlineOffset"], "2px");
+        apply(
+            &mut n,
+            &parse_inline("outline-width: 5px; outline-style: dotted; outline-color: red"),
+            &Context::default(),
+        );
+        let o = n.style.outline.unwrap();
+        assert_eq!(
+            (o.width, o.style, o.color),
+            (5.0, LineStyle::Dotted, Color::rgb(255, 0, 0))
+        );
+        assert_eq!(o.offset, 2.0);
+        apply(&mut n, &parse_inline("outline: none"), &Context::default());
+        assert!(n.style.outline.is_none());
+    }
+
+    #[test]
+    fn border_widths_per_side() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline(
+                "border-width: 1px 2px 3px 4px; border-color: #000; border-style: dashed",
+            ),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(n.style.stroke_width, 4.0);
+        let back = computed(&n, None, true);
+        assert_eq!(back["borderTopWidth"], "1px");
+        assert_eq!(back["borderLeftWidth"], "4px");
+        assert_eq!(back["borderStyle"], "dashed");
+        assert!(!back.contains_key("border"));
+        apply(
+            &mut n,
+            &parse_inline("border-width: 2px 6px"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([2.0, 6.0, 2.0, 6.0]));
+        apply(
+            &mut n,
+            &parse_inline("border-width: 5px"),
+            &Context::default(),
+        );
+        assert_eq!((n.style.stroke_sides, n.style.stroke_width), (None, 5.0));
+        apply(
+            &mut n,
+            &parse_inline("border-bottom-width: 9px; border-top-width: 0"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([0.0, 5.0, 9.0, 5.0]));
+        apply(
+            &mut n,
+            &parse_inline("border: 1px solid red"),
+            &Context::default(),
+        );
+        assert_eq!((n.style.stroke_sides, n.style.stroke_width), (None, 1.0));
+        apply(
+            &mut n,
+            &parse_inline("border-left: 4px solid blue"),
+            &Context::default(),
+        );
+        assert_eq!(n.style.stroke_sides, Some([1.0, 1.0, 1.0, 4.0]));
+        assert_eq!(n.style.stroke, Some(Color::rgb(0, 0, 255)));
+    }
+
+    fn other(n: &Node) -> Vec<(&str, &str)> {
+        n.style
+            .other_css
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn unmapped_declarations_are_kept_and_still_reported() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "transform: rotate(5deg); cursor-x: 1; -webkit-text-fill-color: red; min-width: 10px; width: 40px",
+            ),
+            &Context::default(),
+        );
+        assert_eq!(
+            other(&n),
+            vec![
+                ("transform", "rotate(5deg)"),
+                ("cursorX", "1"),
+                ("webkitTextFillColor", "red"),
+                ("minWidth", "10px"),
+            ]
+        );
+        assert_eq!(
+            a.ignored,
+            vec!["transform", "cursorX", "webkitTextFillColor", "minWidth"]
+        );
+        assert_eq!(n.rect.w, 40.0, "mapped declarations still apply");
+        let back = computed(&n, None, true);
+        assert_eq!(back["transform"], "rotate(5deg)");
+        assert_eq!(back["webkitTextFillColor"], "red");
+    }
+
+    #[test]
+    fn same_property_replaces_and_none_or_empty_removes() {
+        let mut n = rect();
+        apply(
+            &mut n,
+            &parse_inline("transform: rotate(5deg); filter-x: a"),
+            &Context::default(),
+        );
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: scale(2)"),
+            &Context::default(),
+        );
+        assert_eq!(other(&n), vec![("transform", "scale(2)"), ("filterX", "a")]);
+        assert_eq!(a.ignored, vec!["transform"]);
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: none"),
+            &Context::default(),
+        );
+        assert_eq!(other(&n), vec![("filterX", "a")]);
+        assert!(
+            a.ignored.is_empty(),
+            "a removal is not an unsupported style"
+        );
+        let a = apply(
+            &mut n,
+            &[("filterX".to_string(), "  ".to_string())],
+            &Context::default(),
+        );
+        assert!(n.style.other_css.is_empty());
+        assert!(a.ignored.is_empty());
+        // Removing what was never stored stays unsupported.
+        let a = apply(
+            &mut n,
+            &parse_inline("transform: none"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["transform"]);
+    }
+
+    #[test]
+    fn layout_only_properties_are_not_kept() {
+        let mut n = rect(); // not a frame, not text
+        let a = apply(
+            &mut n,
+            &parse_inline(
+                "display: flex; position: absolute; flex-direction: row; gap: 4px; padding: 4px; font-weight: 700; color: red; align-items: center; justify-content: center; overflow: hidden",
+            ),
+            &Context::default(),
+        );
+        assert!(n.style.other_css.is_empty(), "{:?}", n.style.other_css);
+        let _ = a;
+    }
+
+    #[test]
+    fn bad_values_of_mapped_properties_are_reported_not_kept() {
+        let mut n = rect();
+        let a = apply(
+            &mut n,
+            &parse_inline("box-shadow: nonsense"),
+            &Context::default(),
+        );
+        assert_eq!(a.ignored, vec!["boxShadow"]);
+        assert!(n.style.other_css.is_empty());
+    }
+
+    #[test]
+    fn svg_passes_through_only_presentation_attributes() {
+        let o = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let attrs = svg_attrs(&[
+            o("pointerEvents", "none"),
+            o("strokeLinecap", "round"),
+            o("transform", "rotate(5deg)"),
+            o("cursor", "url(http://x/y.cur)"),
+            o("markerEnd", "a\"b"),
+        ]);
+        assert_eq!(
+            attrs,
+            " pointer-events=\"none\" stroke-linecap=\"round\" marker-end=\"a&quot;b\""
+        );
+        assert_eq!(kebab("webkitTextStroke"), "-webkit-text-stroke");
+        assert_eq!(kebab("WebkitTextStroke"), "-webkit-text-stroke");
+        assert_eq!(kebab("minWidth"), "min-width");
     }
 }

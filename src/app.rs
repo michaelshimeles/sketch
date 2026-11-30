@@ -42,6 +42,11 @@ pub struct App {
     title: String,
     /// When egui asked for a delayed repaint (tooltips, caret blink, animations).
     next_repaint: Option<Instant>,
+    /// A video recording of a layer in progress.
+    recording: Option<crate::io::video::Recorder>,
+    recording_source: Option<(Option<PathBuf>, String)>,
+    /// A stopped recording being finished off the UI thread, with its layer name.
+    finishing: Option<(crate::io::video::Finishing, String)>,
     #[cfg(target_os = "macos")]
     menu: Option<crate::macos::NativeMenu>,
     /// Tool calls from the MCP server, and the server itself (stops when dropped).
@@ -73,20 +78,27 @@ pub enum Start {
 impl App {
     pub fn new(start: Start, store: Store) -> App {
         let ctx = egui::Context::default();
-        theme::set_accent(theme::system_accent());
         ui::setup_style(&ctx);
+        let options = crate::options::Options::load(&store.root);
+        theme::set_preference(&ctx, options.theme);
         let library = crate::library::Library::load(&crate::library::Library::path_in(&store.root));
         let mut app = App {
             gfx: None,
             ed: Editor::default(),
             session: Session::new(store),
-            st: UiState::default(),
+            st: UiState {
+                options,
+                ..UiState::default()
+            },
             ctx,
             start: Instant::now(),
             canvas: egui::Rect::NOTHING,
             captured: false,
             title: String::new(),
             next_repaint: None,
+            recording: None,
+            recording_source: None,
+            finishing: None,
             #[cfg(target_os = "macos")]
             menu: None,
             mcp: None,
@@ -106,6 +118,8 @@ impl App {
             }
             Start::Scratch(ed) => app.ed = *ed,
         }
+        app.ed.me = crate::comments::local_author();
+        app.ed.delivery = crate::comments::local_delivery();
         app
     }
 
@@ -338,6 +352,50 @@ impl App {
                 HomeAction::DeleteForever(dir) => {
                     store.delete_forever(&dir).map_err(|e| e.to_string())
                 }
+                HomeAction::NewDraft => (|| {
+                    let (project, _) = store.create("Untitled draft").map_err(|e| e.to_string())?;
+                    store
+                        .update_home_organization(|home| {
+                            home.locations
+                                .insert(project.manifest.id, crate::project::HomeLocation::Draft);
+                        })
+                        .map_err(|e| e.to_string())?;
+                    self.open_project(&project.dir);
+                    Ok(())
+                })(),
+                HomeAction::CreateFolder(name) => store
+                    .update_home_organization(|home| {
+                        if !home
+                            .folders
+                            .iter()
+                            .any(|folder| folder.eq_ignore_ascii_case(&name))
+                        {
+                            home.folders.push(name);
+                            home.folders
+                                .sort_by_cached_key(|folder| folder.to_lowercase());
+                        }
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::MoveProject(id, folder) => store
+                    .update_home_organization(|home| {
+                        let location = folder.map_or(
+                            crate::project::HomeLocation::Draft,
+                            crate::project::HomeLocation::Folder,
+                        );
+                        if location == crate::project::HomeLocation::Draft {
+                            home.resources.remove(&id);
+                        }
+                        home.locations.insert(id, location);
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::ToggleResource(id) => store
+                    .update_home_organization(|home| {
+                        if !home.resources.remove(&id) {
+                            home.resources.insert(id);
+                        }
+                    })
+                    .map_err(|e| e.to_string()),
+                HomeAction::TogglePin(id) => store.toggle_home_pin(id).map_err(|e| e.to_string()),
                 HomeAction::EmptyTrash => store.empty_trash().map_err(|e| e.to_string()),
             };
             if let Err(e) = r {
@@ -412,6 +470,151 @@ impl App {
         }
     }
 
+    /// Start recording the selected layer to video.
+    fn start_recording(&mut self, scale: u8, fps: u32, max_ms: i64) {
+        use crate::io::video::{self, Recorder};
+        if self.recording.is_some() || self.finishing.is_some() {
+            return;
+        }
+        let sel = self.ed.top_selection();
+        let [root] = sel[..] else {
+            self.ed.status = "Select one layer to record".into();
+            return;
+        };
+        let Some(gpu) = self.offscreen() else {
+            self.ed.status = "Recording needs the GPU".into();
+            return;
+        };
+        let page = self.ed.active_page;
+        let settings = video::Settings {
+            scale: scale as f64,
+            fps,
+            max_ms,
+        };
+        match Recorder::start(gpu, self.ed.page_doc(page), page, root, settings) {
+            Ok(rec) => {
+                // A new recording replaces the one kept after a cancelled save.
+                if let Some(old) = self.st.video.kept.take() {
+                    let _ = std::fs::remove_file(old.path);
+                }
+                self.st.video.start();
+                self.recording = Some(rec);
+                self.recording_source = Some((
+                    self.ed.project_dir.clone(),
+                    self.ed.active_page_id().to_owned(),
+                ));
+                self.ed.status = "Recording…".into();
+            }
+            Err(e) => {
+                self.ed.status = if video::SUPPORTED {
+                    format!("Could not start recording: {e}")
+                } else {
+                    e
+                };
+            }
+        }
+    }
+
+    /// Stop the recording. The file is finished on a background thread; [`Self::poll_finishing`]
+    /// opens the save dialog when it is ready.
+    fn stop_recording(&mut self) {
+        let Some(rec) = self.recording.take() else {
+            self.st.video.started = None;
+            return;
+        };
+        let name = self
+            .recording_page()
+            .and_then(|page| self.ed.page_doc(page).get(rec.root))
+            .map_or(self.st.project_name.clone(), |n| n.name.clone());
+        self.recording_source = None;
+        self.finishing = Some((rec.stop(), name));
+        self.st.video.stop();
+        self.ed.status = "Saving…".into();
+    }
+
+    /// Open the save dialog once a stopped recording is finished.
+    fn poll_finishing(&mut self) -> Option<Instant> {
+        let (f, _) = self.finishing.as_ref()?;
+        let Some(r) = f.poll() else {
+            return Some(Instant::now() + std::time::Duration::from_millis(100));
+        };
+        let (_, name) = self.finishing.take()?;
+        match self.st.video.finished(r, name) {
+            Ok(()) => self.save_last_recording(),
+            Err(e) => self.error(format!("Recording failed: {e}")),
+        }
+        None
+    }
+
+    /// Ask where to save the kept recording. Cancelling the dialog keeps the file, and the
+    /// Video section offers "Save last recording…" until a new recording starts.
+    fn save_last_recording(&mut self) {
+        let Some(kept) = self.st.video.kept.clone() else {
+            return;
+        };
+        let out = rfd::FileDialog::new()
+            .add_filter("MP4", &["mp4"])
+            .set_file_name(format!("{}.mp4", crate::project::folder_name(&kept.name)))
+            .save_file()
+            .map(|p| with_ext(p, "mp4"));
+        match self.st.video.settle(out.as_deref()) {
+            Ok(crate::io::video::Saved::Done) => {
+                self.ed.status = format!("Saved {}", out.unwrap_or_default().display());
+            }
+            Ok(crate::io::video::Saved::Kept) => {
+                self.ed.status = "Recording kept: use Save last recording… to save it".into()
+            }
+            Err(e) => self.error(format!("Could not save the video: {e}")),
+        }
+    }
+
+    fn recording_page(&self) -> Option<usize> {
+        let (project, page) = self.recording_source.as_ref()?;
+        if project != &self.ed.project_dir {
+            return None;
+        }
+        self.ed.pages.iter().position(|slot| &slot.id == page)
+    }
+
+    /// Capture a frame when one is due, and stop at the length cap or when the layer is gone.
+    /// Returns when to wake for the next frame.
+    fn tick_recording(&mut self) -> Option<Instant> {
+        use crate::io::video::Tick;
+        let fin = self.poll_finishing();
+        if self.recording.is_none() {
+            return fin;
+        }
+        let Some(page) = self.recording_page() else {
+            self.stop_recording();
+            return self.poll_finishing().or(fin);
+        };
+        let rec = self.recording.as_mut().unwrap();
+        let gone = self.ed.page_doc(page).get(rec.root).is_none();
+        let failed = rec.failed();
+        let tick = rec.tick(self.ed.page_doc(page));
+        if let Some(e) = failed {
+            self.st.video.abandon();
+            self.recording_source = None;
+            if let Some(rec) = self.recording.take() {
+                rec.cancel();
+            }
+            self.error(format!("Recording failed: {e}"));
+            return None;
+        }
+        self.st.video.spool_bytes = rec.spool_bytes();
+        let low = rec.disk_low();
+        if gone || low || tick == Tick::CapReached {
+            self.stop_recording();
+            if low {
+                self.ed.status =
+                    "Recording stopped: less than 1 GB of disk left. Saving what was captured…"
+                        .into();
+            }
+            return Some(Instant::now() + std::time::Duration::from_millis(100));
+        }
+        self.recording.as_ref().map(|r| r.next_wake())
+    }
+
     /// Bring a file into the current page: SVG, Excalidraw scene/library, image, or a
     /// Sketch page. Without an open project, a new project is created from it.
     fn import_into_page(&mut self, p: &std::path::Path, at: Option<V2>) {
@@ -432,7 +635,7 @@ impl App {
                     let n = items.len();
                     self.st.library.library.items.extend(items);
                     self.st.library.dirty = true;
-                    self.st.show_library = true;
+                    self.st.workspace.show_assets();
                     format!("Added {n} item(s) to the library")
                 }),
             "svg" | "excalidraw" | "json" => text().and_then(|t| {
@@ -516,6 +719,59 @@ impl App {
         for req in std::mem::take(&mut self.ed.requests) {
             match req {
                 AppRequest::Home => self.go_home(),
+                AppRequest::RenameProject(name) => {
+                    if let Some(project) = &mut self.session.project {
+                        let old_name = std::mem::replace(&mut project.manifest.name, name);
+                        if let Err(error) = project.write_manifest() {
+                            project.manifest.name = old_name;
+                            self.error(format!("Could not rename project: {error}"));
+                        } else {
+                            self.st.project_name = project.manifest.name.clone();
+                        }
+                    }
+                }
+                AppRequest::CommentMention {
+                    recipients,
+                    thread_id,
+                    message_id,
+                    also,
+                } => {
+                    if let Some((_, server)) = &self.mcp {
+                        server.mentions.publish(crate::mcp::mentions::Mention {
+                            recipients,
+                            file_id: self.session.project.as_ref().map(|p| p.manifest.id.clone()),
+                            thread_id,
+                            message_id,
+                            also: also
+                                .into_iter()
+                                .map(|(thread_id, message_id)| crate::mcp::mentions::MentionRef {
+                                    thread_id,
+                                    message_id,
+                                })
+                                .collect(),
+                        });
+                    }
+                }
+                AppRequest::PickAttachments => {
+                    if let Some(files) = rfd::FileDialog::new()
+                        .set_title("Attach files")
+                        .pick_files()
+                    {
+                        self.ed.picked_files.extend(files);
+                    }
+                }
+                AppRequest::OpenFile(path) => {
+                    let opener = if cfg!(target_os = "macos") {
+                        "open"
+                    } else if cfg!(windows) {
+                        "explorer"
+                    } else {
+                        "xdg-open"
+                    };
+                    if let Err(e) = std::process::Command::new(opener).arg(&path).spawn() {
+                        self.error(format!("Could not open {}: {e}", path.display()));
+                    }
+                }
                 AppRequest::ImageFill(ids, i) => {
                     let Some(p) = rfd::FileDialog::new()
                         .add_filter("Images", &["png", "jpg", "jpeg", "gif", "webp"])
@@ -603,6 +859,11 @@ impl App {
                     self.export(spec);
                 }
                 AppRequest::Export(spec) => self.export(spec),
+                AppRequest::RecordVideo { scale, fps, max_ms } => {
+                    self.start_recording(scale, fps, max_ms)
+                }
+                AppRequest::StopVideo => self.stop_recording(),
+                AppRequest::SaveLastVideo => self.save_last_recording(),
                 AppRequest::CopyAsPng => {
                     let roots = self.export_roots();
                     let Some(gpu) = self.offscreen() else {
@@ -626,6 +887,9 @@ impl App {
     fn redraw(&mut self) {
         let now = self.now();
         self.ed.tick(now);
+        if let Some((_, server)) = &self.mcp {
+            self.ed.comments.connected_agents = server.mentions.connected_agents();
+        }
         let Some(g) = self.gfx.as_mut() else { return };
         let input = g.egui.take_egui_input(&g.window);
         let mut l = frame::layout(&self.ctx, input, &mut self.ed, &mut self.st);
@@ -710,6 +974,12 @@ impl App {
                 self.error(format!("Could not save the library: {e}"));
             }
         }
+        if self.st.options_dirty {
+            self.st.options_dirty = false;
+            if let Err(e) = self.st.options.save(&self.session.store.root) {
+                self.error(format!("Could not save options: {e}"));
+            }
+        }
         self.sync_menu();
         // Repaint only when egui wants it: immediately (an animation is running or state just
         // changed), after a delay (tooltip, caret blink), or never (idle; input wakes us).
@@ -790,7 +1060,25 @@ impl App {
                 };
                 g.egui.egui_input_mut().events.push(ev);
             }
-            MenuCmd::Run(a) => self.ed.run(a),
+            MenuCmd::Run(a)
+                if !self.st.preview
+                    || matches!(
+                        a,
+                        A::ZoomIn
+                            | A::ZoomOut
+                            | A::Zoom100
+                            | A::ZoomFit
+                            | A::ZoomSelection
+                            | A::Save
+                            | A::SaveAs
+                            | A::ExportPng
+                            | A::ExportSvg
+                            | A::ExportPdf
+                    ) =>
+            {
+                self.ed.run(a)
+            }
+            MenuCmd::Run(_) => {}
         }
         if let Some(g) = &self.gfx {
             g.window.request_redraw();
@@ -836,6 +1124,14 @@ impl ApplicationHandler<UserEvent> for App {
             .with_title("Sketch")
             .with_inner_size(winit::dpi::LogicalSize::new(1440.0, 900.0))
             .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 480.0));
+        // The app id ties the window to the desktop entry in packaging/linux. On Wayland it is
+        // the only way a desktop shell can match the window to that entry, and it is where KDE
+        // takes the taskbar and Alt+Tab icon from. On X11 it sets the window class instead.
+        #[cfg(target_os = "linux")]
+        let attrs = {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            attrs.with_name("sketch-rs", "sketch-rs")
+        };
         // SKETCH_RS_OPAQUE=1 turns off vibrancy (and window transparency) on macOS.
         #[cfg(target_os = "macos")]
         let translucent = crate::env_var("OPAQUE").is_none();
@@ -855,12 +1151,13 @@ impl ApplicationHandler<UserEvent> for App {
         {
             self.st.translucent_sidebar = translucent && crate::macos::apply_vibrancy(&window);
             self.st.native_chrome = true;
+            self.st.reduced_motion = objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .accessibilityDisplayShouldReduceMotion();
             let (x, y) = theme::TRAFFIC_LIGHTS;
             crate::macos::inset_traffic_lights(&window, x, y);
             self.menu = Some(crate::macos::install_menu());
         }
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = wgpu::Instance::new(crate::render::gpu::instance_descriptor());
         let surface = instance
             .create_surface(window.clone())
             .expect("create surface");
@@ -964,9 +1261,13 @@ impl ApplicationHandler<UserEvent> for App {
                 redraw = true;
             }
             WindowEvent::ThemeChanged(_) => {
-                // Light/dark switch: egui-winit swaps the style; refresh the accent too.
-                theme::set_accent(theme::system_accent());
-                ui::setup_style(&self.ctx);
+                // egui-winit switches the style when the system appearance changes.
+                redraw = true;
+            }
+            #[cfg(target_os = "macos")]
+            WindowEvent::Focused(true) => {
+                self.st.reduced_motion = objc2_app_kit::NSWorkspace::sharedWorkspace()
+                    .accessibilityDisplayShouldReduceMotion();
                 redraw = true;
             }
             WindowEvent::Occluded(false) => redraw = true,
@@ -986,7 +1287,7 @@ impl ApplicationHandler<UserEvent> for App {
                     logo: s.super_key(),
                 }));
             }
-            WindowEvent::CursorMoved { position, .. } => {
+            WindowEvent::CursorMoved { position, .. } if self.st.player.is_none() => {
                 let p = v2(position.x / scale, position.y / scale);
                 if self.captured || self.over_canvas(p) {
                     self.ed.handle(InputEvent::PointerMove {
@@ -999,7 +1300,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::MouseInput { state, button, .. } if self.st.player.is_none() => {
                 let b = match button {
                     MouseButton::Left => Button::Primary,
                     MouseButton::Middle => Button::Middle,
@@ -1039,7 +1340,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 redraw = true;
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if self.st.player.is_none() => {
                 let p = self
                     .ctx
                     .input(|i| i.pointer.latest_pos())
@@ -1061,7 +1362,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::PinchGesture { delta, .. } => {
+            WindowEvent::PinchGesture { delta, .. } if self.st.player.is_none() => {
                 let p = self
                     .ctx
                     .input(|i| i.pointer.latest_pos())
@@ -1076,7 +1377,7 @@ impl ApplicationHandler<UserEvent> for App {
                     redraw = true;
                 }
             }
-            WindowEvent::DoubleTapGesture { .. } => {
+            WindowEvent::DoubleTapGesture { .. } if self.st.player.is_none() => {
                 // Trackpad smart zoom (two-finger double tap): toggle fit / 100%.
                 let a = if (self.ed.camera.zoom - 1.0).abs() < 1e-3 {
                     crate::editor::shortcuts::Action::ZoomFit
@@ -1086,7 +1387,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.ed.run(a);
                 redraw = true;
             }
-            WindowEvent::Touch(t) => {
+            WindowEvent::Touch(t) if self.st.player.is_none() => {
                 // Pens and touch screens: forward pressure for ink.
                 let p = v2(t.location.x / scale, t.location.y / scale);
                 let pressure = t.force.map(|f| f.normalized());
@@ -1119,7 +1420,7 @@ impl ApplicationHandler<UserEvent> for App {
                 redraw = true;
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.ctx.egui_wants_keyboard_input() {
+                if self.st.preview || self.ctx.egui_wants_keyboard_input() {
                     self.gfx.as_ref().unwrap().window.request_redraw();
                     return;
                 }
@@ -1156,12 +1457,12 @@ impl ApplicationHandler<UserEvent> for App {
                 redraw = true;
             }
             WindowEvent::Ime(winit::event::Ime::Commit(s)) => {
-                if !self.ctx.egui_wants_keyboard_input() {
+                if !self.st.preview && !self.ctx.egui_wants_keyboard_input() {
                     self.ed.handle(InputEvent::Text(s));
                 }
                 redraw = true;
             }
-            WindowEvent::DroppedFile(p) => {
+            WindowEvent::DroppedFile(p) if !self.st.preview => {
                 let ext = p
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
@@ -1213,6 +1514,10 @@ impl ApplicationHandler<UserEvent> for App {
         if self.session.project.is_some() {
             self.save_project(true);
         }
+        // Drop the window and the egui state here, while the event loop is still alive. On
+        // Wayland, egui's clipboard runs a helper thread that reads the display socket when it
+        // shuts down, and the socket is gone once the event loop returns.
+        self.gfx = None;
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1230,6 +1535,10 @@ impl ApplicationHandler<UserEvent> for App {
             g.window.request_redraw();
         }
         let wake = match (self.next_repaint, self.session.next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wake = match (wake, self.tick_recording()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
@@ -1333,7 +1642,7 @@ impl App {
             return;
         }
         for c in calls {
-            let r = crate::mcp::exec::call(self, &c.name, &c.args);
+            let r = crate::mcp::exec::call_as(self, &c.name, &c.args, c.client.as_deref());
             if let Err(e) = &r {
                 log::info!("mcp {}: {e}", c.name);
             }

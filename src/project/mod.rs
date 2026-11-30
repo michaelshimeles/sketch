@@ -87,6 +87,19 @@ pub fn folder_name(name: &str) -> String {
     if s.is_empty() { "Untitled".into() } else { s }
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HomeOrganization {
+    pub folders: Vec<String>,
+    pub locations: std::collections::HashMap<String, HomeLocation>,
+    pub resources: std::collections::HashSet<String>,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum HomeLocation {
+    Draft,
+    Folder(String),
+}
+
 impl Store {
     /// `$SKETCH_RS_HOME` (or `$PAPER_RS_HOME`), else `~/Documents/sketch-rs`. A
     /// `~/Documents/paper-rs` folder from before the rename is moved there the first time.
@@ -108,6 +121,49 @@ impl Store {
 
     fn trash_root(&self) -> PathBuf {
         self.root.join(TRASH_DIR)
+    }
+
+    pub(crate) fn home_organization(&self) -> std::io::Result<HomeOrganization> {
+        match std::fs::read(self.root.join(".home-organization.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(HomeOrganization::default())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn update_home_organization(
+        &self,
+        update: impl FnOnce(&mut HomeOrganization),
+    ) -> std::io::Result<()> {
+        let mut organization = self.home_organization()?;
+        update(&mut organization);
+        crate::io::atomic::write(
+            &self.root.join(".home-organization.json"),
+            &serde_json::to_vec(&organization)?,
+        )
+    }
+
+    pub fn home_pins(&self) -> std::io::Result<Vec<String>> {
+        match std::fs::read(self.root.join(".home-pins.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn toggle_home_pin(&self, id: String) -> std::io::Result<()> {
+        let mut pins = self.home_pins()?;
+        if let Some(index) = pins.iter().position(|pin| pin == &id) {
+            pins.remove(index);
+        } else {
+            pins.push(id);
+        }
+        crate::io::atomic::write(
+            &self.root.join(".home-pins.json"),
+            &serde_json::to_vec(&pins)?,
+        )
     }
 
     /// Projects, most recently modified first. Unreadable folders are skipped.

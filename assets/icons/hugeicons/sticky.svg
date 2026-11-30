@@ -1,0 +1,6 @@
+<!-- Drawn for Sketch after Hugeicons StickyNote01Icon: the same pinned note with small corners. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <path d="M14 5H19A1.5 1.5 0 0 1 20.5 6.5V20.5A1.5 1.5 0 0 1 19 22H5A1.5 1.5 0 0 1 3.5 20.5V6.5A1.5 1.5 0 0 1 5 5H10" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+  <path d="M11 7.5C11 8.32843 11.6716 9 12.5 9C13.3284 9 14 8.32843 14 7.5V4C14 2.89543 13.1046 2 12 2C10.8954 2 10 2.89543 10 4V5" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+  <path d="M7.5 17.5H12.5M7.5 13.5H16.5" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/>
+</svg>

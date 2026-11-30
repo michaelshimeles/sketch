@@ -229,6 +229,210 @@ impl BlendMode {
     }
 }
 
+/// A CSS filter function, applied to the layer (`filter`) or to what is behind it
+/// (`backdrop-filter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FilterKind {
+    /// Radius in px.
+    #[default]
+    Blur,
+    /// Percent; 100 = unchanged.
+    Brightness,
+    /// Percent; 100 = unchanged.
+    Contrast,
+    /// Percent 0..=100.
+    Grayscale,
+    /// Degrees.
+    HueRotate,
+    /// Percent 0..=100.
+    Invert,
+    /// Percent; 100 = unchanged.
+    Saturate,
+    /// Percent 0..=100.
+    Sepia,
+}
+
+impl FilterKind {
+    pub const ALL: [FilterKind; 8] = [
+        FilterKind::Blur,
+        FilterKind::Brightness,
+        FilterKind::Contrast,
+        FilterKind::Grayscale,
+        FilterKind::HueRotate,
+        FilterKind::Invert,
+        FilterKind::Saturate,
+        FilterKind::Sepia,
+    ];
+    /// The value a newly added filter starts with.
+    pub fn default_value(self) -> f64 {
+        match self {
+            FilterKind::Blur => 4.0,
+            FilterKind::Brightness | FilterKind::Contrast | FilterKind::Saturate => 150.0,
+            FilterKind::Grayscale | FilterKind::Invert | FilterKind::Sepia => 100.0,
+            FilterKind::HueRotate => 90.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filter {
+    pub kind: FilterKind,
+    /// In the kind's unit (px, % or deg).
+    pub value: f64,
+    pub visible: bool,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Filter {
+            kind: FilterKind::Blur,
+            value: FilterKind::Blur.default_value(),
+            visible: true,
+        }
+    }
+}
+
+/// CSS `-webkit-text-stroke` with `paint-order`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextStroke {
+    pub color: Color,
+    pub width: f64,
+    /// Draw the stroke over the fill (CSS default) or under it (`paint-order: stroke`).
+    pub above_fill: bool,
+    pub visible: bool,
+}
+
+impl Default for TextStroke {
+    fn default() -> Self {
+        TextStroke {
+            color: Color::rgb(0, 0, 0),
+            width: 1.0,
+            above_fill: true,
+            visible: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuideKind {
+    /// Square cells of `size`.
+    #[default]
+    Grid,
+    Columns,
+    Rows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuideAlign {
+    #[default]
+    Stretch,
+    Start,
+    Center,
+    End,
+}
+
+/// A layout guide drawn over a frame (not exported).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guide {
+    pub kind: GuideKind,
+    /// Columns / rows: number of tracks.
+    pub count: u32,
+    /// Grid: cell size. Columns / rows: track size, used unless `align` is Stretch.
+    pub size: f64,
+    pub gap: f64,
+    /// Distance from the frame edge (columns / rows with Stretch, Start or End).
+    pub margin: f64,
+    pub align: GuideAlign,
+    pub color: Color,
+    pub visible: bool,
+}
+
+impl Default for Guide {
+    fn default() -> Self {
+        Guide {
+            kind: GuideKind::Grid,
+            count: 12,
+            size: 8.0,
+            gap: 16.0,
+            margin: 0.0,
+            align: GuideAlign::Stretch,
+            color: Color::rgba(0x00, 0x38, 0x80, 0x1a),
+            visible: true,
+        }
+    }
+}
+
+/// Line style for outlines (and CSS `border-style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// CSS `outline`: a line around the layer's box, outside the layout. `offset` moves it
+/// away from (positive) or into (negative) the box edge.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outline {
+    pub color: Color,
+    pub width: f64,
+    pub offset: f64,
+    pub style: LineStyle,
+    pub visible: bool,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Outline {
+            color: Color::rgb(0x00, 0x00, 0x00),
+            width: 1.0,
+            offset: 0.0,
+            style: LineStyle::Solid,
+            visible: true,
+        }
+    }
+}
+
+/// One shadow: a CSS `box-shadow` entry, or a `filter: drop-shadow()` when `drop` is set.
+/// Outer shadows are box shadows by default and follow the layer's box; a drop shadow follows
+/// the alpha of what the layer draws and has no spread. `drop` is ignored when `inset`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shadow {
+    pub inset: bool,
+    pub x: f64,
+    pub y: f64,
+    pub blur: f64,
+    pub spread: f64,
+    pub color: Color,
+    pub visible: bool,
+    pub drop: bool,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Shadow {
+            inset: false,
+            x: 0.0,
+            y: 4.0,
+            blur: 8.0,
+            spread: 0.0,
+            color: Color::rgba(0, 0, 0, 0x40),
+            visible: true,
+            drop: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StrokeAlign {
@@ -283,6 +487,13 @@ pub struct TextSpan {
 pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
+    /// CSS `font-family` list (None = Inter). Families that aren't installed fall back to
+    /// Inter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// CSS weight, 1 to 1000. None = 400, or 700 when `bold`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<u16>,
     /// Line height as a multiple of the font size (None = font default).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
@@ -296,6 +507,21 @@ impl TextStyle {
     pub fn is_default(&self) -> bool {
         *self == TextStyle::default()
     }
+
+    /// The node's weight. `bold` wins when it disagrees with `font_weight`, so toggling
+    /// bold on a 500-weight text switches it to 700 and back to 400.
+    pub fn weight(&self) -> u16 {
+        weight_for(self.bold, self.font_weight)
+    }
+}
+
+/// `weight` when it agrees with `bold` (600 and up is bold), else 700 or 400.
+fn weight_for(bold: bool, weight: Option<u16>) -> u16 {
+    match weight {
+        Some(w) if (w >= 600) == bold => w,
+        _ if bold => 700,
+        _ => 400,
+    }
 }
 
 /// Resolved style of one character.
@@ -303,6 +529,8 @@ impl TextStyle {
 pub struct CharStyle {
     pub bold: bool,
     pub italic: bool,
+    /// CSS weight; `bold` is `weight >= 600`.
+    pub weight: u16,
     pub size: f64,
     pub color: Color,
     pub underline: bool,
@@ -314,6 +542,7 @@ impl TextStyle {
         let mut s = CharStyle {
             bold: self.bold,
             italic: self.italic,
+            weight: self.weight(),
             size,
             color,
             underline: false,
@@ -323,6 +552,7 @@ impl TextStyle {
             if i >= sp.start && i < sp.end {
                 if let Some(b) = sp.bold {
                     s.bold = b;
+                    s.weight = weight_for(b, Some(s.weight));
                 }
                 if let Some(b) = sp.italic {
                     s.italic = b;

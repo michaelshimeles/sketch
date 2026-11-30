@@ -46,13 +46,16 @@ impl Session {
         crate::assets::load_dir(&dir.join(crate::project::ASSETS_DIR));
         let pages = p.load_pages()?;
         ed.open_pages(pages, p.manifest.active_page.as_deref());
+        ed.tokens = p.manifest.tokens.clone();
+        ed.comments = p.manifest.comments.clone();
+        ed.project_dir = Some(p.dir.clone());
         // Freshly loaded pages are saved by definition.
         for i in 0..ed.pages.len() {
             ed.mark_page_saved(i);
         }
+        self.thumb_stale = !p.thumbnail_path().is_file();
         self.project = Some(p);
         self.dirty_since = None;
-        self.thumb_stale = false;
         self.last_thumb = None;
         Ok(())
     }
@@ -116,6 +119,13 @@ impl Session {
         }
         let wrote = !dirty.is_empty() || ed.meta_dirty;
         p.manifest.pages = pages;
+        p.manifest.tokens = ed.tokens.clone();
+        // Threads of deleted pages go with them.
+        let ids: Vec<&str> = ed.pages.iter().map(|s| s.id.as_str()).collect();
+        let gone = ed.comments.retain_pages(&ids);
+        crate::comments::remove_files(&p.dir, &gone);
+        p.manifest.comments = ed.comments.clone();
+        self.thumb_stale |= p.manifest.active_page.as_deref() != Some(ed.active_page_id());
         p.manifest.active_page = Some(ed.active_page_id().to_string());
         if wrote {
             p.manifest.modified = now_ms();
@@ -147,28 +157,38 @@ impl Session {
                     .is_none_or(|t| now.duration_since(t) >= THUMBNAIL_INTERVAL))
     }
 
-    /// Render the first page into `thumbnail.png`.
+    /// Render the active page, or the first nonempty page if the active page is blank.
     pub fn write_thumbnail(&mut self, gpu: &Headless, ed: &Editor) -> Result<(), String> {
         let Some(p) = &self.project else {
             return Ok(());
         };
-        self.thumb_stale = false;
-        self.last_thumb = Some(Instant::now());
-        let doc = ed.page_doc(0);
         let path = p.thumbnail_path();
-        match render_thumbnail(gpu, doc)? {
-            Some(png) => crate::io::atomic::write(&path, &png).map_err(|e| e.to_string()),
-            None => {
-                let _ = std::fs::remove_file(&path);
-                Ok(())
+        let mut preview = render_thumbnail(gpu, &ed.doc)?;
+        if preview.is_none() {
+            for i in (0..ed.pages.len()).filter(|&i| i != ed.active_page) {
+                preview = render_thumbnail(gpu, ed.page_doc(i))?;
+                if preview.is_some() {
+                    break;
+                }
             }
         }
+        if let Some(png) = preview {
+            crate::io::atomic::write(&path, &png).map_err(|e| e.to_string())?;
+        } else if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.to_string());
+        }
+        self.thumb_stale = false;
+        self.last_thumb = Some(Instant::now());
+        Ok(())
     }
 
     /// Close the project: final save; the caller then shows the home screen.
     pub fn close(&mut self, ed: &mut Editor) -> Result<(), FormatError> {
         let r = self.save_all(ed);
         self.project = None;
+        ed.project_dir = None;
         self.dirty_since = None;
         r
     }

@@ -556,18 +556,67 @@ fn app_full_ui_screenshot() {
         close(
             img.get_pixel(20, 600).0,
             {
-                let c = sketch_rs::theme::palette(false).sidebar;
+                let c = sketch_rs::theme::palette(true).sidebar;
                 Color::rgb(c.r(), c.g(), c.b())
             },
             3
         ),
-        "layers panel (light sidebar)"
+        "layers panel (dark sidebar)"
     );
     let bg = img.get_pixel(1300, 1600).0;
     assert!(
-        close(bg, CANVAS_BG, 3) || close(bg, scene::GRID_DOT, 4),
+        close(bg, scene::WORKSPACE_BG, 3) || close(bg, scene::WORKSPACE_GRID, 4),
         "canvas background {bg:?}"
     );
+
+    // Remove a child layer while the editor and inspector are open, then redraw.
+    e.delete_selection();
+    let _ = frame::capture(g, &mut e, &mut st, [1440.0, 900.0], 1.0, |_| {});
+    assert!(e.doc.get(sel).is_none(), "child layer was deleted");
+    assert!(
+        e.selection.is_empty(),
+        "there is no stale selection after deletion"
+    );
+}
+
+#[test]
+fn ui_theme_choice_switches_chrome_and_canvas() {
+    let Some(g) = gpu() else { return };
+    use sketch_rs::options::ThemeChoice;
+    let mut e = demo::showcase();
+    let mut st = UiState::default();
+    let sidebar = |dark: bool| {
+        let c = sketch_rs::theme::palette(dark).sidebar;
+        Color::rgb(c.r(), c.g(), c.b())
+    };
+
+    let clear_canvas = |editor: &mut Editor| {
+        editor.camera.pan = v2(100_000.0, 100_000.0);
+    };
+    st.options.theme = ThemeChoice::Light;
+    let light = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, clear_canvas);
+    st.options.theme = ThemeChoice::Dark;
+    let dark = frame::capture(g, &mut e, &mut st, [800.0, 500.0], 2.0, clear_canvas);
+
+    assert!(
+        close(light.get_pixel(20, 600).0, sidebar(false), 3),
+        "light sidebar"
+    );
+    assert!(
+        close(dark.get_pixel(20, 600).0, sidebar(true), 3),
+        "dark sidebar"
+    );
+    let canvas = |img: &image::RgbaImage, dark: bool| {
+        let (bg, dot) = if dark {
+            (scene::WORKSPACE_BG, scene::WORKSPACE_GRID)
+        } else {
+            (scene::CANVAS_BG, scene::GRID_DOT)
+        };
+        let p = img.get_pixel(800, 590).0;
+        close(p, bg, 3) || close(p, dot, 4)
+    };
+    assert!(canvas(&light, false), "light canvas");
+    assert!(canvas(&dark, true), "dark canvas");
 }
 
 #[test]

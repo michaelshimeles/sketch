@@ -1,7 +1,11 @@
 pub mod draw;
+pub mod effects;
+pub mod filters;
 pub mod frame;
 pub mod gpu;
+pub mod guides;
 pub mod mesh;
 pub mod rough;
 pub mod scene;
+pub mod shadow_raster;
 pub mod tess;

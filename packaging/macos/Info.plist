@@ -14,11 +14,12 @@
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<!-- Both match the version in Cargo.toml; Sparkle compares CFBundleVersion with the feed's. -->
+	<!-- The version matches Cargo.toml. The build, shown in brackets in About, goes up with every
+	     release: Sparkle compares it with the feed's to decide whether to offer an update. -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.2</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.0</string>
+	<string>0.1.3</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Michael Shimeles</string>
 	<key>LSMinimumSystemVersion</key>
@@ -31,9 +32,9 @@
 	     only updates signed with the private half of this key, which `generate_keys --account sketch`
 	     keeps in the release Mac's login keychain. Every release must be signed with the same key. -->
 	<key>SUFeedURL</key>
-	<string>https://github.com/michaelshimeles/sketch/releases/latest/download/appcast.xml</string>
+	<string>https://github.com/ciobiano/sketch/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>AkzxheHG06pVZ4qO48rPUI6iin0my51aiWmnE0nYGPM=</string>
+	<string>a3w3vZQ7uSL96OWKKcjmaMXHf0HGNdoKfNb4apXA23s=</string>
 	<key>SURequireSignedFeed</key>
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>

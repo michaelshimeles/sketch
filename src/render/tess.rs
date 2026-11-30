@@ -134,6 +134,30 @@ impl Tess {
         }
     }
 
+    /// A closed polygon filled with one color.
+    pub fn fill_polygon(&mut self, pts: &[V2], color: [f32; 4]) -> Mesh {
+        if pts.len() < 3 || color[3] <= 0.0 {
+            return Mesh::default();
+        }
+        self.fill_path(&VPath::polyline(pts, true), FillRule::NonZero, |p| {
+            Vertex::solid([p.x as f32, p.y as f32], color)
+        })
+    }
+
+    /// Closed polygons filled even-odd with one color (holes stay open).
+    pub fn fill_contours(&mut self, polys: &[Vec<V2>], color: [f32; 4]) -> Mesh {
+        if color[3] <= 0.0 {
+            return Mesh::default();
+        }
+        let mut path = VPath::new();
+        for p in polys.iter().filter(|p| p.len() >= 3) {
+            path.append(&VPath::polyline(p, true));
+        }
+        self.fill_path(&path, FillRule::EvenOdd, |p| {
+            Vertex::solid([p.x as f32, p.y as f32], color)
+        })
+    }
+
     fn fill_path(&mut self, path: &VPath, rule: FillRule, f: impl Fn(V2) -> Vertex) -> Mesh {
         let mut vb: VertexBuffers<Vertex, u32> = VertexBuffers::new();
         let _ = self.fill.tessellate_path(
@@ -204,7 +228,13 @@ impl Tess {
         }
     }
 
-    fn glyphs(&mut self, face: u8, size: f64, color: [f32; 4], glyphs: &[(u16, V2)]) -> Mesh {
+    fn glyphs(
+        &mut self,
+        face: text::FaceId,
+        size: f64,
+        color: [f32; 4],
+        glyphs: &[(u16, V2)],
+    ) -> Mesh {
         let mut m = Mesh::default();
         if size * self.zoom < 2.5 {
             // Too small to read: a faint bar per glyph run ("greeking").

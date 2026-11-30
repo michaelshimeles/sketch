@@ -2,7 +2,8 @@
 //!
 //! Names and argument shapes follow Paper's MCP server where Sketch has an equivalent
 //! (`analysis/paper-mcp.md` §2), so agent prompts written for Paper carry over. Sketch
-//! additions: `create_shape` (whiteboard shapes and arrows), `select_nodes`, `undo`, `redo`.
+//! additions: `create_shape` (whiteboard shapes and arrows), `select_nodes`, `undo`, `redo`,
+//! `reply_to_comment_thread` and `set_comment_reaction`.
 
 use serde_json::{Value, json};
 
@@ -18,12 +19,19 @@ switching the user's view. Node ids are opaque strings; never show them to the u
 - Build UI with create_artboard, then write_html into it, one visual group per call (a header, \
 a row, a card) so the user sees progress. Inline styles only; flexbox (display:flex, gap, \
 padding, align-items, justify-content) is the layout model; no margin, grid or tables.
-- Text uses Inter (regular, bold, italic). Use px for font sizes.
+- Text uses Inter unless font-family names a font installed on the system (check with \
+get_font_family_info). Use px for font sizes.
+- Design tokens: get_tokens lists the project's tokens; use them in styles as \
+var(--name) so layers follow later token changes. create_tokens / set_tokens manage them.
 - Edit with update_styles, set_text_content, rename_nodes, duplicate_nodes, move_nodes, \
 delete_nodes. Whiteboard shapes, sticky notes and arrows: create_shape. Hand-drawn style: \
 update_styles with {\"sketch\": true, \"roughness\": 1, \"fillStyle\": \"hachure\"}.
 - Check your work with get_screenshot. Artboard height is a starting point: when content \
 clips set height: \"fit-content\" with update_styles.
+- Comments: people pin feedback to layers. list_comment_threads shows the open threads \
+(mentionedUserId: \"agent\" finds the ones addressed to agents); get_comment_thread reads one \
+in full. After fixing the design, say what you changed with reply_to_comment_thread and mark \
+the thread done with set_comment_thread_status.
 - Call finish_working_on_nodes when done.";
 
 fn file_id() -> Value {
@@ -41,6 +49,10 @@ fn styles_schema(desc: &str) -> Value {
         "additionalProperties": {"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]},
         "description": desc,
     })
+}
+
+fn token_types() -> Vec<&'static str> {
+    crate::tokens::TokenType::ALL.map(|t| t.as_str()).to_vec()
 }
 
 fn tool(name: &str, desc: &str, props: Value, required: &[&str], read_only: bool) -> Value {
@@ -130,7 +142,8 @@ pub fn definitions() -> Vec<Value> {
             "get_basic_info",
             "Essential context about the open project: project name, the page, node count, \
              artboards (top-level frames) with ids, sizes and world positions, other top-level \
-             layers, fonts, and `pages` with the active one marked isActive.\n\
+             layers, fonts, the project's design tokens (name, type, value), and `pages` with \
+             the active one marked isActive.\n\
              - worldX/worldY are world positions; x/y are relative to the parent.\n\
              - Pass pageId to inspect another page without switching the user's view.",
             json!({"pageId": page_id()}),
@@ -229,8 +242,9 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "get_font_family_info",
-            "Whether font families are available and their weights/styles. Sketch renders text \
-             with Inter (400, 700, normal and italic); other families fall back to Inter.",
+            "Whether font families are installed and their weights/styles. Text renders in any \
+             installed family; Inter (400 to 700) is bundled, and families that aren't \
+             installed fall back to Inter.",
             json!({"familyNames": {"type": "array", "items": {"type": "string"}}}),
             &["familyNames"],
             true,
@@ -274,6 +288,144 @@ pub fn definitions() -> Vec<Value> {
             &["nodeIds"],
             false,
         ),
+        // ------------------------------------------------------------ comments
+        tool(
+            "list_comment_threads",
+            "Summaries of the comment threads in the project. A thread is feedback pinned to a \
+             layer or a spot on a page: a first message, replies, reactions and attachments, \
+             each by a person or an agent, and a status of open or resolved. Only open threads \
+             are listed unless `status` says otherwise. Read one in full with \
+             get_comment_thread. Once you have handled a thread's feedback, reply with what you \
+             changed and resolve it with set_comment_thread_status.",
+            json!({
+                "pageId": {"type": "string", "description": "Only threads on this page. Omit for every page."},
+                "currentPageOnly": {"type": "boolean", "description": "Only threads on the page the user is viewing. Ignored when pageId is set."},
+                "nodeId": {"type": "string", "description": "Only threads pinned to this layer."},
+                "status": {"type": "string", "enum": ["open", "resolved", "all"], "description": "open (default): threads still waiting for action. resolved: finished ones. all: both."},
+                "threadAuthorUserId": {"type": "string", "description": "Only threads this author started. \"current-user\" is the person using Sketch; other ids come from earlier results or list_comment_thread_authors."},
+                "participantUserId": {"type": "string", "description": "Only threads this author started or replied to. Accepts \"current-user\"."},
+                "mentionedUserId": {"type": "string", "description": "Only threads that @mention this author. \"agent\" matches @agent; an agent's own id also matches threads that say @agent. Accepts \"current-user\"."},
+                "search": {"type": "string", "description": "Case-insensitive text to find in messages or author names."},
+                "searchScope": {"type": "string", "enum": ["first-message", "all-messages"], "description": "Search the first message only, or every message (default)."},
+                "sortField": {"type": "string", "enum": ["page", "createdAt", "updatedAt"], "description": "page (default): page order, then top to bottom and left to right."},
+                "sortDirection": {"type": "string", "enum": ["asc", "desc"], "description": "Defaults to asc."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Most threads to return. Defaults to 50."},
+                "offset": {"type": "integer", "minimum": 0, "description": "Matching threads to skip, for paging. Defaults to 0."},
+                "previewLength": {"type": "integer", "minimum": 20, "maximum": 1000, "description": "Characters of each first message to include. Defaults to 240."},
+            }),
+            &[],
+            true,
+        ),
+        tool(
+            "get_comment_thread",
+            "One comment thread in full, whatever its status: every message with its author, \
+             mentions, reactions and attachments (each with a local path you can read; image \
+             attachments are also returned as images), the page, the layer it is pinned to and \
+             the pin's position.",
+            json!({"commentThreadId": {"type": "string", "minLength": 1, "description": "Thread id from list_comment_threads."}}),
+            &["commentThreadId"],
+            true,
+        ),
+        tool(
+            "list_comment_thread_authors",
+            "Everyone who has written a comment in the project, people and agents, with their id, \
+             display name, how many threads they started and messages they wrote, and when they \
+             last commented. Use it to turn a name into an id for the list_comment_threads \
+             filters.",
+            json!({"pageId": {"type": "string", "description": "Only count comments on this page. Omit for every page."}}),
+            &[],
+            true,
+        ),
+        tool(
+            "set_comment_thread_status",
+            "Mark a comment thread resolved once its feedback is handled in the design, or open \
+             again if it needs more work.",
+            json!({
+                "commentThreadId": {"type": "string", "minLength": 1, "description": "Thread id from list_comment_threads."},
+                "status": {"type": "string", "enum": ["open", "resolved"], "description": "resolved when the feedback is done; open to reopen."},
+            }),
+            &["commentThreadId", "status"],
+            false,
+        ),
+        tool(
+            "reply_to_comment_thread",
+            "Reply in a comment thread, signed with your agent name. Say what you changed or ask \
+             a question. Write @Name to mention someone from list_comment_thread_authors.",
+            json!({
+                "commentThreadId": {"type": "string", "minLength": 1, "description": "Thread id from list_comment_threads."},
+                "text": {"type": "string", "minLength": 1, "description": "The reply."},
+            }),
+            &["commentThreadId", "text"],
+            false,
+        ),
+        tool(
+            "set_comment_reaction",
+            "Add or remove your emoji reaction on a message in a comment thread, e.g. 👀 when you \
+             start on it.",
+            json!({
+                "commentThreadId": {"type": "string", "minLength": 1, "description": "Thread id from list_comment_threads."},
+                "messageId": {"type": "string", "description": "Message to react to. Defaults to the thread's first message."},
+                "emoji": {"type": "string", "minLength": 1, "description": "One emoji, e.g. 👍 ✅ 👀."},
+                "on": {"type": "boolean", "description": "true (default) adds the reaction, false removes it."},
+            }),
+            &["commentThreadId", "emoji"],
+            false,
+        ),
+        // ------------------------------------------------------------ design tokens
+        tool(
+            "get_tokens",
+            "List the project's design tokens (colors, spacing, typography, etc).",
+            json!({
+                "types": {"type": "array", "items": {"type": "string", "enum": token_types()}, "description": "Filter by design token type(s). Omit to include all types."},
+                "namePattern": {"type": "string", "description": "Only tokens whose full name matches this pattern, ignoring case. `*` matches any run of characters, e.g. \"--color-*\" or \"*brand*\"."},
+                "format": {"type": "string", "enum": ["json", "css", "tailwind"], "description": "json (default): a list of tokens with type, value and description. css: a `:root { }` block of custom properties. tailwind: a Tailwind v4 `@theme { }` block, with names moved into Tailwind's namespaces (--color-*, --spacing-*, --text-*, ...)."},
+            }),
+            &[],
+            true,
+        ),
+        tool(
+            "create_tokens",
+            "Create one or more design tokens. Each entry needs `type`, `name` and `value`. Use \
+             `var(--other-token)` as the value to alias another token. Returns one \
+             {name, result: \"created\"} (or {result: \"error\", message}) per entry.\n\
+             Use tokens in styles as `var(--name)` (write_html, update_styles, create_artboard); \
+             the layer then follows later changes to the token. Order matters: define colors \
+             neutral first, then primary, secondary and accent; other types smallest value \
+             first. Prefer reusing tokens before creating new ones.",
+            json!({"tokens": {"type": "array", "minItems": 1, "description": "Design tokens to create.", "items": {
+                "type": "object",
+                "properties": {
+                    "type": {"type": "string", "enum": token_types(), "description": "Design token type."},
+                    "name": {"type": "string", "pattern": "^--[a-zA-Z0-9_-]+$", "description": "CSS custom property name, e.g. \"--color-primary\"."},
+                    "value": {"type": ["string", "number"], "description": "Colors as CSS color strings (\"#ff0000\", \"oklch(...)\"); sizes as px strings (\"8px\"); fontWeight as a number (400); lineHeight/letterSpacing as a string or number; opacity 0–1 or a percent string. Alias another token with \"var(--color-red)\"."},
+                    "description": {"type": "string", "maxLength": 1024, "description": "Optional note on what the token is for."},
+                },
+                "required": ["type", "name", "value"],
+            }}}),
+            &["tokens"],
+            false,
+        ),
+        tool(
+            "set_tokens",
+            "Update or delete design tokens by full CSS variable name, in order. Set `newName` to \
+             rename (aliases and layers that use the token follow), `value` to change the value, \
+             `description` to change the note (empty string clears it), or `delete: true` to \
+             delete it (layers keep their current values). Layers that use a changed token \
+             update on every page. Returns one result per entry; errors are reported per entry.",
+            json!({"tokens": {"type": "array", "minItems": 1, "description": "Design tokens to update or delete, applied in order.", "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "pattern": "^--[a-zA-Z0-9_-]+$", "description": "The token's full CSS custom property name."},
+                    "newName": {"type": "string", "pattern": "^--[a-zA-Z0-9_-]+$", "description": "Optional new name."},
+                    "value": {"type": ["string", "number"], "description": "Optional new value. Use var(--other-token) to alias."},
+                    "description": {"type": "string", "maxLength": 1024, "description": "Optional new description; empty string clears it."},
+                    "delete": {"type": "boolean", "description": "Optional. If true, deletes the token."},
+                },
+                "required": ["name"],
+            }}}),
+            &["tokens"],
+            false,
+        ),
         // ------------------------------------------------------------ writing
         tool(
             "create_artboard",
@@ -306,9 +458,9 @@ pub fn definitions() -> Vec<Value> {
              align-items, justify-content, flex-grow, flex-wrap) is the layout model; block \
              elements stack vertically. position:absolute with left/top is supported. No margin, \
              grid or tables.\n\
-             - Text: font-size, font-weight (≥600 = bold), font-style, color, line-height, \
-             letter-spacing, text-align, text-decoration; <b>/<i>/<u>/<s>/<span style> make rich \
-             text. Font family is always Inter.\n\
+             - Text: font-family (any installed font; missing ones fall back to Inter), font-size, \
+             font-weight, font-style, color, line-height, letter-spacing, text-align, \
+             text-decoration; <b>/<i>/<u>/<s>/<span style> make rich text.\n\
              - Boxes: background(-color/-image: colors, linear/radial gradients, url()), border, \
              border-radius, opacity, overflow:hidden, mix-blend-mode, width/height (px, %, \
              fit-content).\n\
@@ -316,7 +468,9 @@ pub fn definitions() -> Vec<Value> {
              <svg> markup is imported as vector layers.\n\
              - layer-name=\"...\" names layers; <x-sketch-clone node-id=\"ID\" style=\"...\"/> \
              clones an existing node.\n\
-             Returns the ids of the created top-level layers and the styles that were ignored.",
+             Returns the ids of the created top-level layers and the styles Sketch can't render \
+             (ignoredStyles). Those are still stored on the layer and returned by get_computed_styles \
+             and get_jsx; `prop: none` removes one.",
             json!({
                 "html": {"type": "string", "description": "HTML to parse into layers."},
                 "targetNodeId": {"type": "string", "description": "Target node id, or \"root\" for the page."},
@@ -359,7 +513,9 @@ pub fn definitions() -> Vec<Value> {
             "update_styles",
             "Update styles on one or more nodes (camelCase CSS, like React.CSSProperties). Setting \
              left/top on an artboard moves it. Hand-drawn keys: sketch, roughness, fillStyle, \
-             strokeStyle, seed. Styles with no effect are returned under ignoredStyles.",
+             strokeStyle, seed. Styles Sketch can't render are returned under ignoredStyles but kept on the layer \
+             (shown as Other styles, returned by get_computed_styles); setting one again replaces \
+             it, and `none` or an empty value removes it.",
             json!({"updates": {"type": "array", "description": "Each item applies styles to nodeIds.", "items": {
                 "type": "object",
                 "properties": {
@@ -477,6 +633,12 @@ pub const GUIDE_INSTRUCTIONS: &str = "\
    update_styles({height: \"fit-content\"}) on the artboard.
 7. finish_working_on_nodes at the end (also saves the project).
 
+Comments: people review a design by pinning comment threads to layers. To work through them,
+list_comment_threads (open ones; mentionedUserId \"agent\" for those addressed to agents),
+get_comment_thread for the full text and attachments, change the design, then
+reply_to_comment_thread with what you did and set_comment_thread_status \"resolved\". Use
+set_comment_reaction 👀 to show you have started on a thread.
+
 Layout model: every container is an auto-layout frame (flexbox). display:flex with
 flex-direction row/column, gap, padding, justify-content (start, center, end, space-between),
 align-items (start, center, end; stretch is the default and makes children fill the cross axis
@@ -504,9 +666,13 @@ Styles: width, height (px, %, fit-content), left/top/right/bottom with position:
 display (flex, block, none), flex-direction, flex-wrap, gap, row-gap, column-gap, padding*,
 justify-content, align-items, align-self, flex-grow, overflow, background, background-color,
 background-image (url(), linear-gradient(), radial-gradient()), background-size/object-fit,
-border, border-color/width/style, border-radius (1–4 values), opacity, mix-blend-mode, color,
-font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
-Ignored (reported back): margin, grid, box-shadow, transform, filters, transitions.";
+border, border-color (1–4 values)/style, border-width (1–4 values), border-top/right/bottom/left(-width/-color),
+border-radius (1–4 values), box-shadow (several, inset, none), outline, outline-width/style/color/
+offset, filter and backdrop-filter (blur, brightness, contrast, grayscale, hue-rotate, invert,
+saturate, sepia; drop-shadow in filter), -webkit-text-stroke(-width/-color) and paint-order
+(text layers), opacity, mix-blend-mode, color,
+font-family, font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
+Ignored (reported back): margin, grid, transform, transitions.";
 
 pub const GUIDE_WHITEBOARD: &str = "\
 # Whiteboard elements

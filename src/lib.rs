@@ -2,9 +2,11 @@
 
 pub mod app;
 pub mod assets;
+pub mod comments;
 pub mod connector;
 pub mod demo;
 pub mod editor;
+pub mod fonts;
 pub mod geom;
 pub mod history;
 pub mod ink;
@@ -15,11 +17,13 @@ pub mod library;
 pub mod macos;
 pub mod mcp;
 pub mod model;
+pub mod options;
 pub mod project;
 pub mod render;
 pub mod session;
 pub mod text;
 pub mod theme;
+pub mod tokens;
 pub mod ui;
 pub mod vector;
 

@@ -1,6 +1,7 @@
 pub mod document;
 pub mod node;
 pub mod paint;
+pub mod prototype;
 pub mod rough;
 
 pub use document::Document;
