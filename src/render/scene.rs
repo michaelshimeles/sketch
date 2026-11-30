@@ -85,6 +85,17 @@ pub struct Item {
     /// World-space clip rectangle (from clipping frames).
     pub clip: Option<Rect>,
     pub blend: BlendMode,
+    pub scope: ItemScope,
+}
+
+/// Marks the start and end of a layer that renders through offscreen filter passes. The
+/// markers carry no triangles; the items between them are the layer and its descendants.
+#[derive(Clone, Default)]
+pub enum ItemScope {
+    #[default]
+    None,
+    Begin(super::filters::SharedScope),
+    End,
 }
 
 struct Entry {
@@ -169,9 +180,87 @@ impl SceneCache {
         if !n.visible {
             return;
         }
+        // A layer with visible filters renders as a scope: markers around its items.
+        let layer = super::filters::visible(&n.style.filters);
+        let backdrop = super::filters::visible(&n.style.backdrop_filters);
+        if layer.is_empty() && backdrop.is_empty() {
+            self.walk_node(
+                doc,
+                id,
+                origin,
+                clip,
+                parent_opacity,
+                bucket,
+                tess,
+                cull,
+                out,
+                false,
+            );
+            return;
+        }
+        let wr = n.rect.translate(origin);
+        let begin = out.len();
+        out.push(Item {
+            id,
+            pieces: Arc::new(Vec::new()),
+            clip,
+            blend: BlendMode::Normal,
+            scope: ItemScope::Begin(Arc::new(super::filters::Scope {
+                mask: if backdrop.is_empty() {
+                    Default::default()
+                } else {
+                    backdrop_mask(tess, n, wr)
+                },
+                filters: layer,
+                backdrop,
+                blend: n.style.blend,
+                clip,
+            })),
+        });
+        self.walk_node(
+            doc,
+            id,
+            origin,
+            clip,
+            parent_opacity,
+            bucket,
+            tess,
+            cull,
+            out,
+            true,
+        );
+        if out.len() == begin + 1 {
+            // Nothing visible inside: drop the empty scope.
+            out.pop();
+        } else {
+            out.push(Item {
+                id,
+                pieces: Arc::new(Vec::new()),
+                clip,
+                blend: BlendMode::Normal,
+                scope: ItemScope::End,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_node(
+        &mut self,
+        doc: &Document,
+        id: NodeId,
+        origin: V2,
+        clip: Option<Rect>,
+        parent_opacity: f64,
+        bucket: i32,
+        tess: &mut Tess,
+        cull: Option<Rect>,
+        out: &mut Vec<Item>,
+        scoped: bool,
+    ) {
+        let Some(n) = doc.get(id) else { return };
         let wr = n.rect.translate(origin);
         let opacity = parent_opacity * n.style.opacity;
-        let bounds = draw::draw_bounds(n, wr);
+        let bounds = draw::draw_bounds(n, wr).inflate(super::filters::reach(&n.style.filters));
         let visible = cull.is_none_or(|c| c.intersects(&bounds))
             && clip.is_none_or(|c| c.intersects(&bounds));
         if visible && !n.is_group() {
@@ -200,7 +289,13 @@ impl SceneCache {
                     id,
                     pieces: e.pieces.clone(),
                     clip,
-                    blend: n.style.blend,
+                    // A scoped layer blends as a whole when its scope composites.
+                    blend: if scoped {
+                        BlendMode::Normal
+                    } else {
+                        n.style.blend
+                    },
+                    scope: ItemScope::None,
                 });
             }
         }
@@ -226,6 +321,25 @@ impl SceneCache {
             self.walk(doc, *c, o, child_clip, opacity, bucket, tess, cull, out);
         }
     }
+}
+
+/// The layer's shape as a triangle mesh whose vertices sample the filtered backdrop.
+fn backdrop_mask(tess: &mut Tess, n: &Node, wr: Rect) -> super::mesh::Mesh {
+    let path = draw::shape_path(n, wr)
+        .filter(|_| draw::is_area(n))
+        .unwrap_or_else(|| crate::vector::rounded_rect(wr, [0.0; 4]));
+    let mut mesh = super::mesh::Mesh::default();
+    for p in tess.ops(&[draw::DrawOp::Fill {
+        path,
+        paint: draw::PaintSpec::Solid([1.0; 4]),
+        even_odd: false,
+    }]) {
+        mesh.append(&p.mesh);
+    }
+    for v in &mut mesh.vertices {
+        v.kind = super::mesh::PAINT_BACKDROP;
+    }
+    mesh
 }
 
 /// Everything the GPU draws for the canvas: screen-space underlay (background, grid), the

@@ -666,9 +666,10 @@ justify-content, align-items, align-self, flex-grow, overflow, background, backg
 background-image (url(), linear-gradient(), radial-gradient()), background-size/object-fit,
 border, border-color/style, border-width (1–4 values), border-top/right/bottom/left(-width),
 border-radius (1–4 values), box-shadow (several, inset, none), outline, outline-width/style/color/
-offset, opacity, mix-blend-mode, color,
+offset, filter and backdrop-filter (blur, brightness, contrast, grayscale, hue-rotate, invert,
+saturate, sepia; drop-shadow in filter), opacity, mix-blend-mode, color,
 font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
-Ignored (reported back): margin, grid, transform, filters, transitions.";
+Ignored (reported back): margin, grid, transform, transitions.";
 
 pub const GUIDE_WHITEBOARD: &str = "\
 # Whiteboard elements
