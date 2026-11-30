@@ -259,6 +259,8 @@ pub struct Editor {
     pub ink_smoothing: f64,
     pub ink_color: Color,
     pub snapping: bool,
+    /// Whether frames draw their layout guides on the canvas (View menu).
+    pub show_guides: bool,
     pub file_path: Option<PathBuf>,
     pub requests: Vec<AppRequest>,
     pub status: String,
@@ -357,6 +359,7 @@ impl Editor {
             ink_smoothing: 0.5,
             ink_color: Color::INK,
             snapping: true,
+            show_guides: true,
             file_path: None,
             requests: Vec::new(),
             status: String::new(),
@@ -516,6 +519,7 @@ impl Editor {
             ink_smoothing: self.ink_smoothing,
             ink_color: self.ink_color,
             snapping: self.snapping,
+            show_guides: self.show_guides,
             clipboard: std::mem::take(&mut self.clipboard),
             clipboard_roots: std::mem::take(&mut self.clipboard_roots),
             clipboard_page: self.clipboard_page.take(),
@@ -2060,6 +2064,13 @@ impl Editor {
                 .push(AppRequest::ExportFormat(crate::io::export::Format::Pdf)),
             A::CopyAsPng => self.requests.push(AppRequest::CopyAsPng),
             A::CopyAsSvg => self.copy_as_svg(),
+            A::ToggleGuides => {
+                self.show_guides = !self.show_guides;
+                self.status = format!(
+                    "Guides {}",
+                    if self.show_guides { "shown" } else { "hidden" }
+                );
+            }
             A::ToggleSnapping => {
                 self.snapping = !self.snapping;
                 self.status = format!("Snapping {}", if self.snapping { "on" } else { "off" });

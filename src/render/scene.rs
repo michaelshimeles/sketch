@@ -34,13 +34,13 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
-    fn to_screen(&self, p: V2) -> V2 {
+    pub(super) fn to_screen(&self, p: V2) -> V2 {
         self.camera.world_to_screen(p) + self.offset
     }
-    fn rect_to_screen(&self, r: &Rect) -> Rect {
+    pub(super) fn rect_to_screen(&self, r: &Rect) -> Rect {
         self.camera.world_rect_to_screen(r).translate(self.offset)
     }
-    fn canvas_rect(&self) -> Rect {
+    pub(super) fn canvas_rect(&self) -> Rect {
         Rect::new(
             self.offset.x,
             self.offset.y,
@@ -296,6 +296,9 @@ fn overlay(mb: &mut MeshBuilder, ed: &Editor, offset: V2, workspace: bool) {
     let accent = rgba(ACCENT);
     let z = ed.camera.zoom;
     mb.set_clip(Some(v.canvas_rect()));
+    if ed.show_guides {
+        super::guides::draw(mb, &v);
+    }
 
     for (id, r) in ed.frame_labels() {
         let n = ed.doc.get(id).unwrap();
