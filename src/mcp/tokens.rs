@@ -240,20 +240,64 @@ fn refresh_node(
             }
             continue;
         }
+        // Re-applying the value the token last gave must leave the layer as it is; if not, the
+        // property was changed by hand since.
         let mut probe = n.clone();
-        css::apply(&mut probe, &[(k.clone(), r.applied.clone())], &ctx);
+        apply_one(&mut probe, k, &r.applied, r.base, &ctx);
         probe.tokens = n.tokens.clone();
         if probe != n {
             n.tokens.remove(k);
             continue;
         }
         text_metrics |= is_text_metric(k);
+        // A size that becomes relative now is relative to the current size from here on.
+        let base = r.base.or_else(|| {
+            (k == "fontSize" && tokens::is_relative_size(&new))
+                .then(|| n.kind.font_size())
+                .flatten()
+        });
         let refs = std::mem::take(&mut n.tokens);
-        css::apply(&mut n, &[(k.clone(), new.clone())], &ctx);
+        apply_one(&mut n, k, &new, base, &ctx);
         n.tokens = refs;
-        n.tokens.insert(k.clone(), TokenRef { raw, applied: new });
+        n.tokens.insert(
+            k.clone(),
+            TokenRef {
+                raw,
+                applied: new,
+                base,
+            },
+        );
     }
     store(tx, id, &orig, n, text_metrics)
+}
+
+/// Apply one resolved property to `n` the way `update_styles` does: an `em` font size
+/// resolves against `base` when the link has one, and `right` / `bottom` place the layer
+/// inside its parent.
+fn apply_one(
+    n: &mut crate::model::Node,
+    prop: &str,
+    value: &str,
+    base: Option<f64>,
+    ctx: &css::Context,
+) {
+    use crate::model::NodeKind as K;
+    if prop == "fontSize"
+        && let Some(b) = base
+        && tokens::is_relative_size(value)
+        && let K::Text { font_size, .. } | K::Sticky { font_size, .. } = &mut n.kind
+    {
+        *font_size = b;
+    }
+    let a = css::apply(n, &[(prop.to_string(), value.to_string())], ctx);
+    if let Some((pw, ph)) = ctx.parent_size {
+        if let Some(r) = a.right {
+            n.rect.x = pw - n.rect.w - r;
+        }
+        if let Some(b) = a.bottom {
+            n.rect.y = ph - n.rect.h - b;
+        }
+    }
 }
 
 fn is_text_metric(prop: &str) -> bool {
@@ -392,11 +436,26 @@ pub fn unlink(ed: &mut Editor, ids: &[NodeId], prop: &str) -> usize {
     ids.len()
 }
 
-/// `get_computed_styles` shows `var(...)` for token-bound properties.
+/// `get_computed_styles` shows `var(...)` for token-bound properties. A link saved under a
+/// shorthand or alias that the read returns as one longhand (`background` or `fill` as
+/// `backgroundColor`) shows on that name. Any other link the read doesn't return, such as
+/// `padding: 0` or a `font` shorthand, is added under its own name.
 pub fn annotate(n: &crate::model::Node, styles: &mut Map<String, Value>) {
     for (k, r) in &n.tokens {
-        if styles.contains_key(k) {
-            styles.insert(k.clone(), json!(r.raw));
-        }
+        let k = if k == "fill" {
+            "backgroundColor"
+        } else {
+            k.as_str()
+        };
+        let key = if styles.contains_key(k) {
+            k.to_string()
+        } else {
+            let covered: Vec<&String> = styles.keys().filter(|s| tokens::covers(k, s)).collect();
+            match covered.as_slice() {
+                [one] => (*one).clone(),
+                _ => k.to_string(),
+            }
+        };
+        styles.insert(key, json!(r.raw));
     }
 }

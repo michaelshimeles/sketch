@@ -2091,9 +2091,10 @@ impl Editor {
                     Content::Layers(p) => {
                         let same = p.page.as_deref() == Some(self.active_page_id());
                         let d = if same { PASTE_OFFSET } else { 0.0 };
+                        let nodes = self.links_for_this_project(&p.nodes, p.page.as_deref());
                         let ids = self.insert_subtrees(
                             "Paste",
-                            &p.nodes,
+                            &nodes,
                             &p.roots,
                             &p.world,
                             v2(d, d),
@@ -2187,7 +2188,7 @@ impl Editor {
         if self.clipboard_roots.is_empty() {
             return;
         }
-        let nodes = self.clipboard.clone();
+        let nodes = self.links_for_this_project(&self.clipboard, self.clipboard_page.as_deref());
         let roots = self.clipboard_roots.clone();
         let same_page = self.clipboard_page.as_deref() == Some(self.active_page_id());
         let world = self.clipboard_world.clone();
@@ -2212,7 +2213,25 @@ impl Editor {
         })
     }
 
-    /// Insert a library item centered at world point `at`.
+    /// Copies of `nodes` copied from `page`. Token links name the tokens of the project they
+    /// were made in, so layers from another project keep their values but lose the links;
+    /// otherwise a later edit to an unrelated token of the same name here would restyle them.
+    fn links_for_this_project(&self, nodes: &[Node], page: Option<&str>) -> Vec<Node> {
+        let own = page.is_some_and(|p| self.pages.iter().any(|pg| pg.id == p));
+        nodes
+            .iter()
+            .cloned()
+            .map(|mut n| {
+                if !own {
+                    n.tokens.clear();
+                }
+                n
+            })
+            .collect()
+    }
+
+    /// Insert a library item centered at world point `at`. The library is shared by every
+    /// project, so the copies don't keep token links.
     pub fn insert_library_item(&mut self, item: &crate::library::LibItem, at: V2) -> Vec<NodeId> {
         let b = item.bounds().unwrap_or_default();
         let world: Vec<Rect> = item
@@ -2221,9 +2240,10 @@ impl Editor {
             .filter_map(|r| item.nodes.iter().find(|n| n.id == *r).map(|n| n.rect))
             .collect();
         let offset = (at - b.center()).round();
+        let nodes = self.links_for_this_project(&item.nodes, None);
         let ids = self.insert_subtrees(
             &format!("Insert {}", item.name),
-            &item.nodes,
+            &nodes,
             &item.roots,
             &world,
             offset,

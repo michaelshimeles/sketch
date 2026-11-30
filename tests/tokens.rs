@@ -576,3 +576,187 @@ fn token_changes_reach_picker_linked_layers() {
     );
     h.ed.doc.validate().unwrap();
 }
+
+// ------------------------------------------------------------------ review fixes
+
+use sketch_rs::editor::shortcuts::Action;
+
+/// One child under a fresh 320 × 200 artboard, written with `html`.
+fn child(h: &mut exec::SessionHost, html: &str) -> (Value, NodeId) {
+    let ab = call(
+        h,
+        "create_artboard",
+        json!({"name": "Box", "styles": {"width": "320px", "height": "200px"}}),
+    );
+    let r = call(
+        h,
+        "write_html",
+        json!({"targetNodeId": ab["id"], "mode": "insert-children", "html": html}),
+    );
+    let id = r["createdNodeIds"][0].clone();
+    let n = num(&id);
+    (id, n)
+}
+
+fn computed(h: &mut exec::SessionHost, id: &Value) -> Value {
+    let cs = call(h, "get_computed_styles", json!({"nodeIds": [id]}));
+    cs.as_object().unwrap().values().next().unwrap().clone()
+}
+
+#[test]
+fn relative_font_sizes_follow_token_changes() {
+    let mut h = host();
+    call(
+        &mut h,
+        "create_tokens",
+        json!({"tokens": [{"type": "fontSize", "name": "--text-lg", "value": "1.5em"}]}),
+    );
+    let (id, text) = child(&mut h, r#"<p style="font-size:16px">Hello</p>"#);
+    call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [id], "styles": {"fontSize": "var(--text-lg)"}}]}),
+    );
+    assert_eq!(font_size(&h, text), 24.0);
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--text-lg", "value": "2em"}]}),
+    );
+    // 2em of the 16 px the token was first applied to, still linked.
+    assert_eq!(font_size(&h, text), 32.0);
+    assert!(h.ed.doc.get(text).unwrap().tokens.contains_key("fontSize"));
+}
+
+#[test]
+fn right_and_bottom_tokens_move_the_layer() {
+    let mut h = host();
+    palette(&mut h);
+    let (_, dot) = child(
+        &mut h,
+        r#"<div style="position:absolute; width:40px; height:40px; right: var(--space-2); bottom: var(--space-2)"></div>"#,
+    );
+    let r = h.ed.doc.get(dot).unwrap().rect;
+    assert_eq!((r.x, r.y), (272.0, 152.0));
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--space-2", "value": "16px"}]}),
+    );
+    let r = h.ed.doc.get(dot).unwrap().rect;
+    assert_eq!((r.x, r.y), (264.0, 144.0));
+}
+
+#[test]
+fn alias_expansion_is_bounded() {
+    let mut h = host();
+    let mut tokens = vec![json!({"type": "fontFamily", "name": "--f0", "value": "Inter"})];
+    for i in 1..=22 {
+        let prev = format!("var(--f{})", i - 1);
+        tokens.push(json!({"type": "fontFamily", "name": format!("--f{i}"), "value": format!("{prev}, {prev}")}));
+    }
+    let r = call(&mut h, "create_tokens", json!({ "tokens": tokens }));
+    let results = r["results"].as_array().unwrap();
+    assert_eq!(results[1]["result"], "created");
+    // Each level doubles the value; the first one past the limit is refused, and the ones
+    // built on it then name a missing token.
+    let first = results
+        .iter()
+        .position(|e| e["result"] == "error")
+        .expect("a value past the limit is refused");
+    assert!(
+        results[first]["message"]
+            .as_str()
+            .unwrap()
+            .contains("too long"),
+        "{}",
+        results[first]
+    );
+    assert!(results[first..].iter().all(|e| e["result"] == "error"));
+}
+
+#[test]
+fn a_rejected_replacement_keeps_the_link() {
+    let mut h = host();
+    palette(&mut h);
+    let ab = call(
+        &mut h,
+        "create_artboard",
+        json!({"name": "A", "styles": {"width": "100px", "height": "100px", "backgroundColor": "var(--primary)"}}),
+    );
+    let id = num(&ab["id"]);
+    let r = call(
+        &mut h,
+        "update_styles",
+        json!({"updates": [{"nodeIds": [ab["id"]], "styles": {"backgroundColor": "var(--missing)"}}]}),
+    );
+    assert!(r.to_string().contains("backgroundColor"), "{r}");
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--blue-500", "value": "#ef4444"}]}),
+    );
+    assert_eq!(fill(&h, id), hex("#ef4444"));
+}
+
+#[test]
+fn computed_styles_show_links_under_their_computed_names() {
+    let mut h = host();
+    palette(&mut h);
+    call(
+        &mut h,
+        "create_tokens",
+        json!({"tokens": [{"type": "spacing", "name": "--space-0", "value": 0}]}),
+    );
+    let (id, _) = child(
+        &mut h,
+        r#"<div style="width:40px; height:40px; background: var(--primary); display:flex; padding: var(--space-0)"></div>"#,
+    );
+    let styles = computed(&mut h, &id);
+    assert_eq!(styles["backgroundColor"], "var(--primary)", "{styles}");
+    assert_eq!(styles["padding"], "var(--space-0)", "{styles}");
+}
+
+#[test]
+fn layers_from_another_project_or_the_library_drop_their_links() {
+    let mut h = host();
+    palette(&mut h);
+    let ab = call(
+        &mut h,
+        "create_artboard",
+        json!({"name": "A", "styles": {"width": "100px", "height": "100px", "backgroundColor": "var(--primary)"}}),
+    );
+    let id = num(&ab["id"]);
+    let linked = h.ed.doc.get(id).unwrap().clone();
+
+    // Copy, then paste into a project whose `--primary` means something else.
+    h.ed.selection = vec![id];
+    h.ed.run(Action::Copy);
+    h.session.create(&mut h.ed, "Other").unwrap();
+    call(
+        &mut h,
+        "create_tokens",
+        json!({"tokens": [{"type": "color", "name": "--primary", "value": "#000000"}]}),
+    );
+    h.ed.run(Action::Paste);
+    let pasted = h.ed.selection[0];
+    assert!(h.ed.doc.get(pasted).unwrap().tokens.is_empty());
+    assert_eq!(fill(&h, pasted), hex("#3b82f6"));
+    call(
+        &mut h,
+        "set_tokens",
+        json!({"tokens": [{"name": "--primary", "value": "#ffffff"}]}),
+    );
+    assert_eq!(fill(&h, pasted), hex("#3b82f6"));
+
+    // Library items are shared by every project.
+    let item = sketch_rs::library::LibItem {
+        id: "x".into(),
+        name: "Card".into(),
+        nodes: vec![linked.clone()],
+        roots: vec![linked.id],
+    };
+    let ids =
+        h.ed.insert_library_item(&item, sketch_rs::geom::v2(500.0, 500.0));
+    assert!(h.ed.doc.get(ids[0]).unwrap().tokens.is_empty());
+}

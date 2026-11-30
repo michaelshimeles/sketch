@@ -619,6 +619,13 @@ pub fn apply(n: &mut Node, styles: &[(String, String)], ctx: &Context) -> Applie
     // Font size first: `em` values elsewhere depend on it.
     if let Some((_, v)) = styles.iter().rev().find(|(k, _)| k == "fontSize") {
         let cur = n.kind.font_size().unwrap_or(16.0);
+        // A token-linked size in `em` remembers what it was relative to (see `TokenRef::base`).
+        if let Some(r) = n.tokens.get_mut("fontSize")
+            && r.applied == *v
+            && crate::tokens::is_relative_size(v)
+        {
+            r.base = Some(cur);
+        }
         if let Some(px) = length(v, cur).filter(|p| *p > 0.0) {
             match &mut n.kind {
                 NodeKind::Text { font_size, .. } | NodeKind::Sticky { font_size, .. } => {

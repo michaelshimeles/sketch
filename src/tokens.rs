@@ -137,11 +137,24 @@ pub struct TokenRef {
     pub raw: String,
     /// What `raw` resolved to when it was last applied.
     pub applied: String,
+    /// For a `fontSize` in `em`: the font size it was first applied to. Later token changes
+    /// resolve against this size, so `1.5em` then `2em` gives 24 px then 32 px, not 48 px.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<f64>,
+}
+
+/// A font size relative to the layer's own size (`em`, not `rem`).
+pub fn is_relative_size(v: &str) -> bool {
+    let v = v.trim();
+    v.ends_with("em") && !v.ends_with("rem")
 }
 
 pub const MAX_DESCRIPTION: usize = 1024;
 /// Alias chains longer than this are reported as errors (they are almost surely cycles).
 const MAX_DEPTH: usize = 32;
+/// The longest value aliases may expand to. Each alias can repeat another several times, so
+/// without a limit a few short tokens could expand to gigabytes.
+pub const MAX_VALUE_LEN: usize = 4096;
 
 /// `--` followed by letters, digits, `_` or `-`.
 pub fn valid_name(s: &str) -> bool {
@@ -329,12 +342,23 @@ impl Tokens {
         }
         let mut out = String::new();
         let mut last = 0;
+        let too_long = || {
+            Err(format!(
+                "token value is too long once its aliases expand (over {MAX_VALUE_LEN} characters)"
+            ))
+        };
         for (start, end, name, fallback) in found {
             out.push_str(&value[last..start]);
             out.push_str(&self.lookup(&name, fallback.as_deref(), stack)?);
+            if out.len() > MAX_VALUE_LEN {
+                return too_long();
+            }
             last = end;
         }
         out.push_str(&value[last..]);
+        if out.len() > MAX_VALUE_LEN {
+            return too_long();
+        }
         Ok(out)
     }
 
@@ -554,7 +578,7 @@ impl Drop for Scope {
 }
 
 /// `short` is a CSS shorthand that sets `long` (both camelCase).
-fn covers(short: &str, long: &str) -> bool {
+pub fn covers(short: &str, long: &str) -> bool {
     short != long
         && match short {
             "background" | "padding" | "margin" => long.starts_with(short),
@@ -625,8 +649,9 @@ pub fn bind(
         for (k, v) in styles {
             // A new value for a property replaces any token link on it, its shorthand or its
             // longhands (`background` / `backgroundColor`, `padding` / `paddingTop`, ...).
-            refs.retain(|j, _| !overlaps(j, k));
+            // A value that can't be resolved isn't applied, so the old link stays.
             if !has_var(v) {
+                refs.retain(|j, _| !overlaps(j, k));
                 out.push((k.clone(), v.clone()));
                 continue;
             }
@@ -636,11 +661,13 @@ pub fn bind(
             };
             match resolved {
                 Ok(r) => {
+                    refs.retain(|j, _| !overlaps(j, k));
                     refs.insert(
                         k.clone(),
                         TokenRef {
                             raw: v.clone(),
                             applied: r.clone(),
+                            base: None,
                         },
                     );
                     out.push((k.clone(), r));
