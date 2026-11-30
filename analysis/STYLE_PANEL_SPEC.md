@@ -430,6 +430,6 @@ owner.
 | FX1 Panel | `agent/fix-panel` | in progress |
 | FX2 Shadows | `agent/fix-shadows` | in progress |
 | FX3 Filters | `agent/fix-filters` | in progress |
-| FX4 Guides | `agent/fix-guides` | done (SHA) |
+| FX4 Guides | `agent/fix-guides` | done (722772a) |
 | FX5 Video | `agent/fix-video` | in progress |
 | FX6 Integrate | `agent/inspector-layout` | waiting |
