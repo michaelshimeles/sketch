@@ -180,8 +180,7 @@ impl SceneCache {
             });
             if !hit {
                 self.last_misses += 1;
-                let d = draw::node_draw(n, wr, opacity);
-                let pieces = Arc::new(tess.ops(&d.ops));
+                let pieces = Arc::new(super::effects::node_pieces(tess, n, wr, opacity));
                 self.entries.insert(
                     id,
                     Entry {

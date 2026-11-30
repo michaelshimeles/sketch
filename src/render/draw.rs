@@ -7,8 +7,8 @@ use crate::assets;
 use crate::geom::{Rect, V2, v2};
 use crate::ink;
 use crate::model::{
-    BlendMode, Cap, Color, Document, FillRule, ImageMode, Join, Node, NodeId, NodeKind, Paint,
-    Stop, StrokeAlign,
+    BlendMode, Cap, Color, Document, FillRule, ImageMode, Join, LineStyle, Node, NodeId, NodeKind,
+    Paint, Stop, StrokeAlign,
 };
 use crate::text::{self, FaceId};
 use crate::vector::{self, VPath};
@@ -68,6 +68,8 @@ pub enum DrawOp {
 pub struct NodeDraw {
     pub ops: Vec<DrawOp>,
     pub blend: BlendMode,
+    /// Ops before this index are fills; inner shadows draw between them and the rest.
+    pub fills_end: usize,
 }
 
 pub fn rgba(c: Color, opacity: f64) -> [f32; 4] {
@@ -124,31 +126,17 @@ fn stroke_path(n: &Node, wr: Rect) -> Option<VPath> {
         StrokeAlign::Inside => -n.style.stroke_width * 0.5,
         StrokeAlign::Outside => n.style.stroke_width * 0.5,
     };
-    if d == 0.0 {
+    if !matches!(
+        n.kind,
+        NodeKind::Frame { .. }
+            | NodeKind::Rect
+            | NodeKind::Ellipse
+            | NodeKind::Polygon { .. }
+            | NodeKind::Star { .. }
+    ) {
         return shape_path(n, wr);
     }
-    let r = wr.inflate(d);
-    if r.w <= 0.0 || r.h <= 0.0 {
-        return None;
-    }
-    match &n.kind {
-        NodeKind::Frame { .. } | NodeKind::Rect => Some(vector::rounded_rect(
-            r,
-            n.style
-                .corner_radii()
-                .map(|x| if x > 0.0 { (x + d).max(0.0) } else { 0.0 }),
-        )),
-        NodeKind::Ellipse => Some(vector::ellipse(r)),
-        NodeKind::Polygon { sides } => Some(vector::rounded_polygon(
-            &vector::polygon_points(r, *sides),
-            n.style.corner_radius,
-        )),
-        NodeKind::Star { points, inner } => Some(vector::rounded_polygon(
-            &vector::star_points(r, *points, *inner),
-            n.style.corner_radius,
-        )),
-        _ => shape_path(n, wr),
-    }
+    offset_shape(n, wr, d)
 }
 
 /// Where one copy of an image goes for a given mode.
@@ -229,10 +217,12 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
     if let Some(r) = n.style.rough {
         ops = super::rough::node_ops(n, wr, opacity, &r);
         return NodeDraw {
+            fills_end: ops.len(),
             ops,
             blend: n.style.blend,
         };
     }
+    let mut fills_end = None;
     match &n.kind {
         NodeKind::Group => {}
         NodeKind::Text { .. } => text_ops(n, wr, opacity, &mut ops),
@@ -323,7 +313,11 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
                     }
                 }
             }
-            if let Some(c) = n.style.stroke
+            fills_end = Some(ops.len());
+            let sides = n.style.stroke_sides.filter(|_| is_box(n));
+            if let (Some(c), Some(sides)) = (n.style.stroke, sides) {
+                side_border_ops(n, wr, rgba(c, opacity), sides, &mut ops);
+            } else if let Some(c) = n.style.stroke
                 && n.style.stroke_width > 0.0
                 && let Some(sp) = stroke_path(n, wr)
             {
@@ -336,12 +330,202 @@ pub fn node_draw(n: &Node, wr: Rect, opacity: f64) -> NodeDraw {
                     dash: n.style.dash.clone(),
                 });
             }
+            outline_ops(n, wr, opacity, &mut ops);
         }
     }
     NodeDraw {
+        fills_end: fills_end.unwrap_or(ops.len()),
         ops,
         blend: n.style.blend,
     }
+}
+
+fn is_box(n: &Node) -> bool {
+    matches!(n.kind, NodeKind::Frame { .. } | NodeKind::Rect)
+}
+
+/// The outline of the node's shape grown by `d` (shrunk when negative), with box corner radii
+/// growing by `d` like CSS. None when the shape vanishes.
+pub fn offset_shape(n: &Node, wr: Rect, d: f64) -> Option<VPath> {
+    if d == 0.0 {
+        return shape_path(n, wr);
+    }
+    let r = wr.inflate(d);
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return None;
+    }
+    match &n.kind {
+        NodeKind::Frame { .. } | NodeKind::Rect => Some(vector::rounded_rect(
+            r,
+            n.style
+                .corner_radii()
+                .map(|x| if x > 0.0 { (x + d).max(0.0) } else { 0.0 }),
+        )),
+        NodeKind::Ellipse => Some(vector::ellipse(r)),
+        NodeKind::Polygon { sides } => Some(vector::rounded_polygon(
+            &vector::polygon_points(r, *sides),
+            n.style.corner_radius,
+        )),
+        NodeKind::Star { points, inner } => Some(vector::rounded_polygon(
+            &vector::star_points(r, *points, *inner),
+            n.style.corner_radius,
+        )),
+        _ => {
+            let path = shape_path(n, wr)?;
+            let mut out = VPath::new();
+            for poly in path.flatten(0.1) {
+                if poly.closed
+                    && let Some(pts) = super::effects::offset_polygon(&poly.pts, d)
+                {
+                    out.append(&VPath::polyline(&pts, true));
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+    }
+}
+
+/// CSS `outline`: a line drawn outside the box edge, `offset` away from it.
+fn outline_ops(n: &Node, wr: Rect, opacity: f64, ops: &mut Vec<DrawOp>) {
+    let Some(o) = n.style.outline.filter(|o| o.visible && o.width > 0.0) else {
+        return;
+    };
+    if !is_area(n) || matches!(n.kind, NodeKind::Sticky { .. }) {
+        return;
+    }
+    let Some(path) = offset_shape(n, wr, o.offset + o.width * 0.5) else {
+        return;
+    };
+    let (dash, cap) = match o.style {
+        LineStyle::Solid => (Vec::new(), Cap::Butt),
+        LineStyle::Dashed => (vec![o.width * 3.0, o.width * 2.0], Cap::Butt),
+        LineStyle::Dotted => (vec![0.001, o.width * 2.0], Cap::Round),
+    };
+    ops.push(DrawOp::Stroke {
+        path,
+        color: rgba(o.color, opacity),
+        width: o.width,
+        cap,
+        join: Join::Miter,
+        dash,
+    });
+}
+
+/// Box border with a width per side (top, right, bottom, left), drawn inside the box.
+/// Equal widths use a plain inside stroke (so dash and cap apply); different widths fill
+/// the band between the outer edge and the padding edge, or stroke each side when dashed.
+fn side_border_ops(n: &Node, wr: Rect, color: [f32; 4], sides: [f64; 4], ops: &mut Vec<DrawOp>) {
+    let [t, r, b, l] = sides.map(|w| w.max(0.0));
+    if t + r + b + l <= 0.0 || color[3] <= 0.0 {
+        return;
+    }
+    let radii = n.style.corner_radii();
+    let st = &n.style;
+    if t == r && r == b && b == l {
+        let half = t * 0.5;
+        let inner = wr.inflate(-half);
+        if inner.w > 0.0 && inner.h > 0.0 {
+            ops.push(DrawOp::Stroke {
+                path: vector::rounded_rect(inner, radii.map(|x| (x - half).max(0.0))),
+                color,
+                width: t,
+                cap: st.cap,
+                join: st.join,
+                dash: st.dash.clone(),
+            });
+        } else {
+            ops.push(DrawOp::Fill {
+                path: vector::rounded_rect(wr, radii),
+                paint: PaintSpec::Solid(color),
+                even_odd: false,
+            });
+        }
+        return;
+    }
+    if st.dash.iter().any(|d| *d > 0.0) {
+        let (x0, y0, x1, y1) = (wr.x, wr.y, wr.right(), wr.bottom());
+        let lines = [
+            (t, v2(x0, y0 + t * 0.5), v2(x1, y0 + t * 0.5)),
+            (r, v2(x1 - r * 0.5, y0), v2(x1 - r * 0.5, y1)),
+            (b, v2(x1, y1 - b * 0.5), v2(x0, y1 - b * 0.5)),
+            (l, v2(x0 + l * 0.5, y1), v2(x0 + l * 0.5, y0)),
+        ];
+        for (w, a, c) in lines.into_iter().filter(|(w, ..)| *w > 0.0) {
+            ops.push(DrawOp::Stroke {
+                path: VPath::polyline(&[a, c], false),
+                color,
+                width: w,
+                cap: st.cap,
+                join: st.join,
+                dash: st.dash.clone(),
+            });
+        }
+        return;
+    }
+    let mut path = vector::rounded_rect(wr, radii);
+    let inner = Rect::new(wr.x + l, wr.y + t, wr.w - l - r, wr.h - t - b);
+    if inner.w > 0.0 && inner.h > 0.0 {
+        path.append(&padding_edge(wr, radii, sides.map(|w| w.max(0.0)), inner));
+    }
+    ops.push(DrawOp::Fill {
+        path,
+        paint: PaintSpec::Solid(color),
+        even_odd: true,
+    });
+}
+
+/// The inner edge of a border: the padding box with elliptical corners
+/// (outer radius minus the two adjacent border widths), like CSS.
+fn padding_edge(wr: Rect, radii: [f64; 4], sides: [f64; 4], inner: Rect) -> VPath {
+    let [t, r, b, l] = sides;
+    let max = (wr.w.min(wr.h) * 0.5).max(0.0);
+    let [tl, tr, br, bl] = radii.map(|x| x.clamp(0.0, max));
+    // (rx, ry) per corner: tl, tr, br, bl.
+    let mut c = [
+        ((tl - l).max(0.0), (tl - t).max(0.0)),
+        ((tr - r).max(0.0), (tr - t).max(0.0)),
+        ((br - r).max(0.0), (br - b).max(0.0)),
+        ((bl - l).max(0.0), (bl - b).max(0.0)),
+    ];
+    let fit = |a: f64, b: f64, room: f64| if a + b > room { room / (a + b) } else { 1.0 };
+    let f = fit(c[0].0, c[1].0, inner.w)
+        .min(fit(c[3].0, c[2].0, inner.w))
+        .min(fit(c[0].1, c[3].1, inner.h))
+        .min(fit(c[1].1, c[2].1, inner.h));
+    for q in &mut c {
+        q.0 *= f;
+        q.1 *= f;
+    }
+    let k = 1.0 - vector::KAPPA;
+    let (x0, y0, x1, y1) = (inner.x, inner.y, inner.right(), inner.bottom());
+    let mut p = VPath::new();
+    p.move_to(v2(x0 + c[0].0, y0));
+    p.line_to(v2(x1 - c[1].0, y0));
+    p.cubic_to(
+        v2(x1 - c[1].0 * k, y0),
+        v2(x1, y0 + c[1].1 * k),
+        v2(x1, y0 + c[1].1),
+    );
+    p.line_to(v2(x1, y1 - c[2].1));
+    p.cubic_to(
+        v2(x1, y1 - c[2].1 * k),
+        v2(x1 - c[2].0 * k, y1),
+        v2(x1 - c[2].0, y1),
+    );
+    p.line_to(v2(x0 + c[3].0, y1));
+    p.cubic_to(
+        v2(x0 + c[3].0 * k, y1),
+        v2(x0, y1 - c[3].1 * k),
+        v2(x0, y1 - c[3].1),
+    );
+    p.line_to(v2(x0, y0 + c[0].1));
+    p.cubic_to(
+        v2(x0, y0 + c[0].1 * k),
+        v2(x0 + c[0].0 * k, y0),
+        v2(x0 + c[0].0, y0),
+    );
+    p.close();
+    p
 }
 
 /// A connector's line and heads. With `rough`, only the heads are produced (the line comes
@@ -481,5 +665,15 @@ pub fn draw_bounds(n: &Node, wr: Rect) -> Rect {
     if matches!(n.kind, NodeKind::Sticky { .. }) {
         pad = pad.max(4.0);
     }
-    wr.inflate(pad)
+    let mut b = wr.inflate(pad);
+    if is_area(n) && !matches!(n.kind, NodeKind::Sticky { .. }) {
+        for sh in n.style.shadows.iter().filter(|s| s.visible && !s.inset) {
+            let g = (sh.spread.max(0.0) + sh.blur.max(0.0)).max(0.0);
+            b = b.union(&wr.translate(v2(sh.x, sh.y)).inflate(g));
+        }
+        if let Some(o) = n.style.outline.filter(|o| o.visible && o.width > 0.0) {
+            b = b.union(&wr.inflate((o.offset + o.width).max(0.0)));
+        }
+    }
+    b
 }
