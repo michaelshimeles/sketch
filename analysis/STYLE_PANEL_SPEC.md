@@ -103,15 +103,15 @@ P0:
 - **PNG export** renders filters.
 
 Acceptance:
-- [ ] Blur 8px on a black square on white gives gray edge pixels at ±8px
+- [x] Blur 8px on a black square on white gives gray edge pixels at ±8px
   and an unchanged center (test).
-- [ ] Grayscale 100% turns a red fill gray; invert 100% turns white black
+- [x] Grayscale 100% turns a red fill gray; invert 100% turns white black
   (tests).
-- [ ] A backdrop blur on a translucent square over stripes blurs the
+- [x] A backdrop blur on a translucent square over stripes blurs the
   stripes only inside the square (test).
-- [ ] Canvas frame time with no filters doesn't change (`tests/perf.rs`
+- [x] Canvas frame time with no filters doesn't change (`tests/perf.rs`
   still passes).
-- [ ] CSS round trip: `filter: blur(4px) grayscale(50%)` in, the same out.
+- [x] CSS round trip: `filter: blur(4px) grayscale(50%)` in, the same out.
 
 ### WP2. Effects: text stroke, drop shadow, side colors, render gaps
 
@@ -144,15 +144,15 @@ P0:
 - **PDF export** draws shadows.
 
 Acceptance:
-- [ ] A 50%-opacity fill over an outer shadow shows the background, not the
+- [x] A 50%-opacity fill over an outer shadow shows the background, not the
   shadow, inside the box (test).
-- [ ] An inner shadow on a 5-point star leaves no shading outside the star
+- [x] An inner shadow on a 5-point star leaves no shading outside the star
   and no gaps along concave edges (pixel test).
-- [ ] A text stroke of 2px red above the fill colors the glyph edges red;
+- [x] A text stroke of 2px red above the fill colors the glyph edges red;
   below the fill, only the outer half shows (test).
-- [ ] A drop shadow on a frame whose fill is empty follows its children's
+- [x] A drop shadow on a frame whose fill is empty follows its children's
   shapes (test).
-- [ ] Each new CSS property round-trips (unit tests).
+- [x] Each new CSS property round-trips (unit tests).
 
 ### WP3. Guides
 
@@ -175,9 +175,9 @@ P0:
   conflicts first.
 
 Acceptance:
-- [ ] 12 stretched columns, gap 16, margin 0, on a 1200px frame give
+- [x] 12 stretched columns, gap 16, margin 0, on a 1200px frame give
   tracks of (1200 − 11×16)/12 px (unit test on the layout function).
-- [ ] Guides appear in the headless canvas capture and not in PNG export
+- [x] Guides appear in the headless canvas capture and not in PNG export
   (test).
 
 P2: snapping to guide edges.
@@ -202,9 +202,9 @@ P0:
   through; the rest are skipped.
 
 Acceptance:
-- [ ] `update_styles` with `transform: rotate(5deg)` reports it unsupported,
+- [x] `update_styles` with `transform: rotate(5deg)` reports it unsupported,
   keeps it in `other_css`, and `get_computed_styles` returns it (test).
-- [ ] Removing it in the panel takes one undo step.
+- [x] Removing it in the panel takes one undo step.
 
 ### WP5. Panel polish
 
@@ -227,10 +227,10 @@ P0:
   problem (labels, field borders, the alignment box).
 
 Acceptance:
-- [ ] Two rects with radius 4 and 8 show "Mixed"; typing 6 sets both
+- [x] Two rects with radius 4 and 8 show "Mixed"; typing 6 sets both
   (test).
-- [ ] A hex field test types "2B7FFF" and the fill becomes `#2b7fff`.
-- [ ] Light and dark captures saved in `.artifacts/style-polish/`.
+- [x] A hex field test types "2B7FFF" and the fill becomes `#2b7fff`.
+- [x] Light and dark captures saved in `.artifacts/style-polish/`.
 
 ### WP6. Video export follow-ups
 
@@ -251,10 +251,10 @@ P0:
 - **Test** 2x end to end.
 
 Acceptance:
-- [ ] Stop returns to the UI within one frame (the test measures the call
+- [x] Stop returns to the UI within one frame (the test measures the call
   time).
-- [ ] A cancelled save keeps the file and the button appears.
-- [ ] A 2x recording of a 100×80 layer produces 200×160 frames.
+- [x] A cancelled save keeps the file and the button appears.
+- [x] A 2x recording of a 100×80 layer produces 200×160 frames.
 
 ### WP7. Ship (integrator, after WP1–WP6 merge)
 
@@ -289,4 +289,4 @@ Acceptance:
 | WP4 Other styles | `agent/style-other` | done (d5be203) |
 | WP5 Panel polish | `agent/style-polish` | done (a7e785c) |
 | WP6 Video follow-ups | `agent/video-followups` | done (6f99c8d) |
-| WP7 Ship | `agent/inspector-layout` | waiting on WP1–WP6 |
+| WP7 Ship | `agent/inspector-layout` | all six merged and checked; push and PR wait for approval |

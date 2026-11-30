@@ -456,3 +456,81 @@ fn light_and_dark_captures_of_the_style_panel() {
         assert_eq!(lum > 384, light, "{name}: background {bg:?}");
     }
 }
+
+#[test]
+fn picking_drop_shadow_in_the_mode_menu_sets_drop_and_clears_spread() {
+    use sketch_rs::model::ShadowMode;
+    let mut a = rect(0.0);
+    a.style.shadows = vec![Shadow {
+        spread: 6.0,
+        ..Shadow::default()
+    }];
+    let (ed, ids) = doc_with(vec![a]);
+    let mut p = Panel::new(ed);
+    let menu = texts(&p.settle(), "Box shadow");
+    assert_eq!(menu.len(), 1, "the mode menu shows the current mode");
+    p.click(menu[0]);
+    let drop = texts(&p.settle(), "Drop shadow");
+    assert_eq!(drop.len(), 1, "the open menu lists Drop shadow");
+    p.click(drop[0]);
+    let out = p.settle();
+    let n = p.ed.doc.get(ids[0]).unwrap();
+    assert_eq!(n.style.shadow_mode, ShadowMode::Drop);
+    assert_eq!(
+        n.style.shadows[0].spread, 0.0,
+        "drop shadows have no spread"
+    );
+    assert_eq!(
+        texts(&out, "Drop shadow").len(),
+        1,
+        "the menu now reads Drop shadow"
+    );
+}
+
+#[test]
+fn adding_a_filter_and_picking_invert_from_its_menu() {
+    use sketch_rs::model::FilterKind;
+    let (ed, ids) = doc_with(vec![rect(0.0)]);
+    let mut p = Panel::new(ed);
+    let out = p.settle();
+    let header = texts(&out, "Filters");
+    assert_eq!(header.len(), 1);
+    // The header's "+" is the last control on the header row, at the panel's right edge.
+    let plus = (0..60)
+        .map(|i| Pos2::new(W - 4.0 - i as f32, header[0].y))
+        .find(|pos| {
+            let mut probe = Panel::new(doc_with(vec![rect(0.0)]).0);
+            probe.settle();
+            probe.click(*pos);
+            probe.settle();
+            probe
+                .ed
+                .doc
+                .get(probe.ed.selection[0])
+                .unwrap()
+                .style
+                .filters
+                .len()
+                == 1
+        })
+        .expect("a + button on the Filters header");
+    p.click(plus);
+    let out = p.settle();
+    let n = p.ed.doc.get(ids[0]).unwrap();
+    assert_eq!(
+        n.style.filters.len(),
+        1,
+        "clicking the empty section adds a filter"
+    );
+    assert_eq!(n.style.filters[0].kind, FilterKind::Blur);
+    let blur = texts(&out, "Blur");
+    assert!(!blur.is_empty());
+    p.click(*blur.last().unwrap());
+    let invert = texts(&p.settle(), "Invert");
+    assert_eq!(invert.len(), 1, "the open menu lists Invert");
+    p.click(invert[0]);
+    p.settle();
+    let f = &p.ed.doc.get(ids[0]).unwrap().style.filters[0];
+    assert_eq!(f.kind, FilterKind::Invert);
+    assert_eq!(f.value, 100.0, "switching type takes that type's default");
+}
