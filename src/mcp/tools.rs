@@ -19,7 +19,8 @@ switching the user's view. Node ids are opaque strings; never show them to the u
 - Build UI with create_artboard, then write_html into it, one visual group per call (a header, \
 a row, a card) so the user sees progress. Inline styles only; flexbox (display:flex, gap, \
 padding, align-items, justify-content) is the layout model; no margin, grid or tables.
-- Text uses Inter (regular, bold, italic). Use px for font sizes.
+- Text uses Inter unless font-family names a font installed on the system (check with \
+get_font_family_info). Use px for font sizes.
 - Design tokens: get_tokens lists the project's tokens; use them in styles as \
 var(--name) so layers follow later token changes. create_tokens / set_tokens manage them.
 - Edit with update_styles, set_text_content, rename_nodes, duplicate_nodes, move_nodes, \
@@ -241,8 +242,9 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "get_font_family_info",
-            "Whether font families are available and their weights/styles. Sketch renders text \
-             with Inter (400, 700, normal and italic); other families fall back to Inter.",
+            "Whether font families are installed and their weights/styles. Text renders in any \
+             installed family; Inter (400 to 700) is bundled, and families that aren't \
+             installed fall back to Inter.",
             json!({"familyNames": {"type": "array", "items": {"type": "string"}}}),
             &["familyNames"],
             true,
@@ -456,9 +458,9 @@ pub fn definitions() -> Vec<Value> {
              align-items, justify-content, flex-grow, flex-wrap) is the layout model; block \
              elements stack vertically. position:absolute with left/top is supported. No margin, \
              grid or tables.\n\
-             - Text: font-size, font-weight (≥600 = bold), font-style, color, line-height, \
-             letter-spacing, text-align, text-decoration; <b>/<i>/<u>/<s>/<span style> make rich \
-             text. Font family is always Inter.\n\
+             - Text: font-family (any installed font; missing ones fall back to Inter), font-size, \
+             font-weight, font-style, color, line-height, letter-spacing, text-align, \
+             text-decoration; <b>/<i>/<u>/<s>/<span style> make rich text.\n\
              - Boxes: background(-color/-image: colors, linear/radial gradients, url()), border, \
              border-radius, opacity, overflow:hidden, mix-blend-mode, width/height (px, %, \
              fit-content).\n\
@@ -669,7 +671,7 @@ border-radius (1–4 values), box-shadow (several, inset, none), outline, outlin
 offset, filter and backdrop-filter (blur, brightness, contrast, grayscale, hue-rotate, invert,
 saturate, sepia; drop-shadow in filter), -webkit-text-stroke(-width/-color) and paint-order
 (text layers), opacity, mix-blend-mode, color,
-font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
+font-family, font-size, font-weight, font-style, line-height, letter-spacing, text-align, text-decoration.
 Ignored (reported back): margin, grid, transform, transitions.";
 
 pub const GUIDE_WHITEBOARD: &str = "\

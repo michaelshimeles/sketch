@@ -27,6 +27,11 @@ Sketch is an independent, clean-room-style reimplementation. It was reverse engi
 [REA](https://github.com/morluto/rea) and Claude Code. It is not affiliated with or endorsed by
 Paper. No original Paper code or assets are included in this repository.
 
+## Workspace guides
+
+- [What’s new and how to get started](docs/sketch-update.md)
+- [Build and play a prototype](docs/prototypes.md)
+
 ## Projects
 
 Sketch opens on a **home screen** of your projects (recents grid with thumbnails, New, Import,
@@ -452,8 +457,9 @@ Known gaps), ⏳ planned in a later milestone, ❌ not planned.
 * **Pen pressure.** winit 0.30 does not expose tablet pressure for pen events that arrive as
   mouse input, which is common with macOS and Wacom tablets. Pressure comes from touch/pen
   `force` when the platform reports it. Otherwise it is simulated from stroke velocity.
-* **Text** uses Inter (regular, bold, italic, bold italic) with no shaping, so there are no
-  ligatures, complex scripts or RTL, and no font picker. IME preedit is not displayed
+* **Text** uses Inter by default, or any font installed on the system that a CSS
+  `font-family` names (through MCP; there is no font picker yet). There is no shaping, so
+  there are no ligatures, complex scripts or RTL. IME preedit is not displayed
   (committed text works).
 * **No rotation.** Nodes are axis-aligned boxes; rotated imports are baked into paths.
 * **Undo granularity.** Document renames from the Design panel are not undoable, and the
