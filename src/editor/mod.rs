@@ -255,7 +255,8 @@ pub struct Editor {
     /// The project's design tokens (saved in the manifest; changes set `meta_dirty`).
     pub tokens: crate::tokens::Tokens,
     /// The open project's id (`Manifest::id`). A duplicated project gets a new one even though
-    /// its page ids are copied.
+    /// its page ids are copied. A document opened outside a project gets a random id, so copies
+    /// inside it keep their token links and copies into another document don't.
     pub project_id: Option<String>,
     /// Auto-layout frames not re-laid out while a child is being dragged inside them.
     pub layout_suspended: Vec<NodeId>,
@@ -334,7 +335,7 @@ impl Editor {
             active_page: 0,
             meta_dirty: false,
             tokens: crate::tokens::Tokens::default(),
-            project_id: None,
+            project_id: Some(format!("scratch-{:016x}", fastrand::u64(..))),
             layout_suspended: Vec::new(),
             pen: None,
             path_edit: None,

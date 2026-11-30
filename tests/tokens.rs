@@ -827,3 +827,48 @@ fn pasting_into_a_duplicated_project_drops_the_links() {
     let pasted = h.ed.selection[0];
     assert!(h.ed.doc.get(pasted).unwrap().tokens.is_empty());
 }
+
+#[test]
+fn copies_inside_a_document_outside_a_project_keep_their_links() {
+    let mut a = sketch_rs::editor::Editor::new(sketch_rs::model::Document::default());
+    a.tokens
+        .create(
+            sketch_rs::tokens::TokenType::Color,
+            "--primary",
+            "#3b82f6",
+            "",
+        )
+        .unwrap();
+    let mut n = sketch_rs::model::Node::new(
+        NodeId(0),
+        NodeKind::Rect,
+        sketch_rs::geom::Rect::new(0.0, 0.0, 40.0, 40.0),
+    );
+    n.tokens.insert(
+        "backgroundColor".into(),
+        sketch_rs::tokens::TokenRef {
+            raw: "var(--primary)".into(),
+            applied: "#3b82f6".into(),
+            base: None,
+        },
+    );
+    let id = a.add_node(n, None);
+    a.selection = vec![id];
+    a.run(Action::Duplicate);
+    let dup = a.selection[0];
+    assert_ne!(dup, id);
+    assert!(
+        a.doc
+            .get(dup)
+            .unwrap()
+            .tokens
+            .contains_key("backgroundColor")
+    );
+
+    // Another document doesn't share the id, so a paste there drops the link.
+    a.run(Action::Copy);
+    a.load(sketch_rs::model::Document::default(), None, None);
+    a.run(Action::Paste);
+    let pasted = a.selection[0];
+    assert!(a.doc.get(pasted).unwrap().tokens.is_empty());
+}
