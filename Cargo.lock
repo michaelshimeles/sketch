@@ -3331,6 +3331,7 @@ dependencies = [
  "fastrand",
  "i_overlay",
  "image",
+ "libc",
  "log",
  "lyon",
  "miniz_oxide 0.9.1",

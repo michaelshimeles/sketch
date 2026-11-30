@@ -447,7 +447,7 @@ impl App {
                 if let Some(old) = self.st.video.kept.take() {
                     let _ = std::fs::remove_file(old.path);
                 }
-                self.st.video.started = Some(Instant::now());
+                self.st.video.start();
                 self.recording = Some(rec);
                 self.ed.status = "Recording…".into();
             }
@@ -464,8 +464,8 @@ impl App {
     /// Stop the recording. The file is finished on a background thread; [`Self::poll_finishing`]
     /// opens the save dialog when it is ready.
     fn stop_recording(&mut self) {
-        self.st.video.started = None;
         let Some(rec) = self.recording.take() else {
+            self.st.video.started = None;
             return;
         };
         let name = self
@@ -474,7 +474,7 @@ impl App {
             .get(rec.root)
             .map_or(self.st.project_name.clone(), |n| n.name.clone());
         self.finishing = Some((rec.stop(), name));
-        self.st.video.saving = true;
+        self.st.video.stop();
         self.ed.status = "Saving…".into();
     }
 
@@ -485,12 +485,8 @@ impl App {
             return Some(Instant::now() + std::time::Duration::from_millis(100));
         };
         let (_, name) = self.finishing.take()?;
-        self.st.video.saving = false;
-        match r {
-            Ok(path) => {
-                self.st.video.kept = Some(crate::io::video::Kept { path, name });
-                self.save_last_recording();
-            }
+        match self.st.video.finished(r, name) {
+            Ok(()) => self.save_last_recording(),
             Err(e) => self.error(format!("Recording failed: {e}")),
         }
         None
@@ -507,12 +503,11 @@ impl App {
             .set_file_name(format!("{}.mp4", crate::project::folder_name(&kept.name)))
             .save_file()
             .map(|p| with_ext(p, "mp4"));
-        match crate::io::video::save_kept(&kept, out.as_deref()) {
-            Ok(true) => {
+        match self.st.video.settle(out.as_deref()) {
+            Ok(crate::io::video::Saved::Done) => {
                 self.ed.status = format!("Saved {}", out.unwrap_or_default().display());
-                self.st.video.kept = None;
             }
-            Ok(false) => {
+            Ok(crate::io::video::Saved::Kept) => {
                 self.ed.status = "Recording kept: use Save last recording… to save it".into()
             }
             Err(e) => self.error(format!("Could not save the video: {e}")),
@@ -531,15 +526,22 @@ impl App {
         let failed = rec.failed();
         let tick = rec.tick(self.ed.page_doc(rec.page));
         if let Some(e) = failed {
-            self.st.video.started = None;
+            self.st.video.abandon();
             if let Some(rec) = self.recording.take() {
                 rec.cancel();
             }
             self.error(format!("Recording failed: {e}"));
             return None;
         }
-        if gone || tick == Tick::CapReached {
+        self.st.video.spool_bytes = rec.spool_bytes();
+        let low = rec.disk_low();
+        if gone || low || tick == Tick::CapReached {
             self.stop_recording();
+            if low {
+                self.ed.status =
+                    "Recording stopped: less than 1 GB of disk left. Saving what was captured…"
+                        .into();
+            }
             return Some(Instant::now() + std::time::Duration::from_millis(100));
         }
         self.recording.as_ref().map(|r| r.next_wake())
